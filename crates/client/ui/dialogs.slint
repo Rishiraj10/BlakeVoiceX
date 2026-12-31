@@ -1,0 +1,1056 @@
+// Lightweight, focused chatroom dialogs for BlakeVoiceX:
+// - MemberProfilePopup (User profile + quick DM + admin kick/mute/deafen controls)
+// - CreateChannelDialog (Text or Voice channel)
+// - JoinChatroomDialog (Join by invite link/code, or switch to Create)
+// - CreateChatroomDialog (Name + optional profile picture preview)
+// - InviteDialog (Copy/generate invite link + send invite via DM)
+// - ChatroomSettingsDialog (Edit chatroom name + optional profile picture + invite link)
+// - ScreenShareDialog (Entire screen / app window, 480p/720p, 15/30 fps, stream audio mute/unmute)
+// - MessageContextMenu (Reply, Edit, Copy, Delete for own or admin)
+// - DeleteConfirmDialog & AttachPathDialog
+
+import { ScrollView } from "std-widgets.slint";
+import { Palette, Metrics } from "tokens.slint";
+import { Icon } from "icons.slint";
+import {
+    Avatar,
+    PrimaryButton,
+    SecondaryButton,
+    DestructiveButton,
+    IconButton,
+    TextField,
+    ContextMenuRow,
+} from "widgets.slint";
+import { MemberItem } from "types.slint";
+
+// ---------------------------------------------------------------------------------------------
+// Dashed circular upload badge helper (used in CreateChatroomDialog & ChatroomSettingsDialog)
+// ---------------------------------------------------------------------------------------------
+
+component ChatroomAvatarPicker inherits Rectangle {
+    in property <string> initial: "C";
+    in property <color> tint: Palette.accent;
+    callback clicked();
+
+    width: 84px;
+    height: 84px;
+
+    Path {
+        width: 84px;
+        height: 84px;
+        viewbox-x: 0;
+        viewbox-y: 0;
+        viewbox-width: 84;
+        viewbox-height: 84;
+        fill: transparent;
+        stroke: ta.has-hover ? Palette.accent : Palette.text-muted;
+        stroke-width: 2px;
+        commands: "M 80.6 36.6 L 80.6 47.4 M 78.2 56.6 L 72.7 66.0 M 66.0 72.7 L 56.6 78.2 M 47.4 80.6 L 36.6 80.6 M 27.4 78.2 L 18.0 72.7 M 11.3 66.0 L 5.8 56.6 M 3.4 47.4 L 3.4 36.6 M 5.8 27.4 L 11.3 18.0 M 18.0 11.3 L 27.4 5.8 M 36.6 3.4 L 47.4 3.4 M 56.6 5.8 L 66.0 11.3 M 72.7 18.0 L 78.2 27.4";
+    }
+
+    VerticalLayout {
+        width: parent.width;
+        height: parent.height;
+        alignment: LayoutAlignment.center;
+        spacing: 2px;
+        HorizontalLayout {
+            alignment: LayoutAlignment.center;
+            Icon { name: "camera"; size: 22px; tint: ta.has-hover ? Palette.text-primary : Palette.text-secondary; }
+        }
+        Text {
+            text: "Optional";
+            color: Palette.text-muted;
+            font-size: 10px;
+            font-weight: 600;
+            horizontal-alignment: center;
+        }
+    }
+
+    Rectangle {
+        x: 56px;
+        y: 0px;
+        width: 26px;
+        height: 26px;
+        border-radius: 13px;
+        background: root.tint;
+        border-width: 2px;
+        border-color: Palette.panel-bg;
+        Icon { name: "add"; size: 14px; tint: Palette.on-accent; x: 4px; y: 4px; }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// User Profile Popup (+ Admin controls when viewer is chatroom admin)
+// ---------------------------------------------------------------------------------------------
+
+export component MemberProfilePopup inherits Rectangle {
+    in property <MemberItem> member;
+    in property <bool> viewer-is-admin: false;
+    in property <length> max-h: 640px;
+    private property <string> quick-msg: "";
+    private property <bool> admin-note: false;
+
+    callback close();
+    callback open-dm(string);
+    callback send-quick-dm(string, string);
+    callback kick(string);
+
+    width: 304px;
+    height: min(popup-inner.preferred-height, root.max-h);
+    border-radius: Metrics.radius-lg;
+    background: Palette.panel-bg;
+    border-width: 1px;
+    border-color: Palette.border-subtle;
+    drop-shadow-blur: 24px;
+    drop-shadow-color: Palette.shadow;
+    drop-shadow-offset-y: 8px;
+    clip: true;
+
+    TouchArea {}
+
+    ScrollView {
+        width: parent.width;
+        height: parent.height;
+        content-width: self.width;
+        content-height: max(self.height, popup-inner.preferred-height);
+        horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+        vertical-scrollbar-policy: ScrollBarPolicy.as-needed;
+
+    popup-inner := VerticalLayout {
+        width: parent.width;
+        height: self.preferred-height;
+        alignment: LayoutAlignment.start;
+        spacing: 0px;
+
+        Rectangle {
+            height: 56px;
+            background: Palette.surface-active;
+            Rectangle { y: 0; width: parent.width; height: 4px; background: Palette.accent; }
+            IconButton {
+                x: parent.width - 36px;
+                y: 10px;
+                box-size: 28px;
+                icon-size: 16px;
+                icon: "close";
+                bordered: true;
+                clicked => { root.close(); }
+            }
+        }
+
+        Rectangle {
+            height: 36px;
+            Avatar {
+                x: 16px;
+                y: -28px;
+                initial: root.member.initial;
+                tint: root.member.color;
+                diameter: 56px;
+                ring-border: 4px;
+                ring-color: Palette.panel-bg;
+                show-presence: true;
+                presence: root.member.presence;
+                dot-ring: Palette.panel-bg;
+            }
+            if !root.member.is-me : IconButton {
+                x: parent.width - 44px;
+                y: 4px;
+                box-size: 28px;
+                icon-size: 16px;
+                icon: "chat_bubble";
+                bordered: true;
+                clicked => {
+                    root.open-dm(root.member.id);
+                    root.close();
+                }
+            }
+        }
+
+        VerticalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            padding-top: 6px;
+            padding-bottom: 16px;
+            spacing: 12px;
+            height: self.preferred-height;
+            alignment: LayoutAlignment.start;
+
+            VerticalLayout {
+                height: self.preferred-height;
+                alignment: LayoutAlignment.start;
+                spacing: 2px;
+
+                HorizontalLayout {
+                    height: 22px;
+                    spacing: 8px;
+                    cross-axis-alignment: CrossAxisAlignment.center;
+                    Text {
+                        text: root.member.name;
+                        color: Palette.text-primary;
+                        font-size: 16px;
+                        font-weight: 700;
+                        horizontal-stretch: 1;
+                        overflow: elide;
+                    }
+                    if root.member.is-owner : Rectangle {
+                        height: 20px;
+                        width: ad-t.preferred-width + 12px;
+                        border-radius: 10px;
+                        background: Palette.surface;
+                        border-width: 1px;
+                        border-color: Palette.warning;
+                        ad-t := Text {
+                            text: "Admin";
+                            color: Palette.warning;
+                            font-size: 10px;
+                            font-weight: 700;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+                Text {
+                    text: "@" + root.member.username + " · " +
+                        (root.member.presence == "online" ? "Online" :
+                         root.member.presence == "away" ? "Away" :
+                         root.member.presence == "dnd" ? "Busy" : "Offline");
+                    color: Palette.text-secondary;
+                    font-size: 12px;
+                }
+            }
+
+            // Account creation & chatroom joined dates (awaiting timestamps from backend)
+            Rectangle {
+                height: dates-col.preferred-height + 20px;
+                border-radius: Metrics.radius-sm;
+                background: Palette.surface;
+                border-width: 1px;
+                border-color: Palette.border-subtle;
+                dates-col := VerticalLayout {
+                    x: 10px; y: 10px; width: parent.width - 20px; height: self.preferred-height;
+                    alignment: LayoutAlignment.start; spacing: 6px;
+                    HorizontalLayout {
+                        height: 16px;
+                        Text { text: "Account created"; color: Palette.text-muted; font-size: 11px; horizontal-stretch: 1; }
+                        Text { text: "Not synced yet"; color: Palette.text-secondary; font-size: 11px; }
+                    }
+                    HorizontalLayout {
+                        height: 16px;
+                        Text { text: "Joined chatroom"; color: Palette.text-muted; font-size: 11px; horizontal-stretch: 1; }
+                        Text { text: "Not synced yet"; color: Palette.text-secondary; font-size: 11px; }
+                    }
+                }
+            }
+
+            if !root.member.is-me : SecondaryButton {
+                label: "Send Direct Message";
+                leading-icon: "chat_bubble";
+                clicked => {
+                    root.open-dm(root.member.id);
+                    root.close();
+                }
+            }
+
+            if root.member.in-voice : Rectangle {
+                height: 44px;
+                border-radius: Metrics.radius-sm;
+                background: Palette.surface;
+                border-width: 1px;
+                border-color: Palette.border-subtle;
+                HorizontalLayout {
+                    x: 10px; width: parent.width - 20px; height: parent.height; spacing: 8px; cross-axis-alignment: CrossAxisAlignment.center;
+                    Icon { name: root.member.voice-speaking ? "graphic_eq" : "volume_up"; size: 16px; tint: Palette.success; }
+                    Text {
+                        text: "In " + root.member.voice-channel + (root.member.voice-deafened ? " · Deafened" : (root.member.voice-muted ? " · Muted" : ""));
+                        color: Palette.text-primary;
+                        font-size: 12px;
+                        horizontal-stretch: 1;
+                        overflow: elide;
+                    }
+                }
+            }
+
+            if !root.member.is-me : Rectangle {
+                height: 36px;
+                border-radius: Metrics.radius-sm;
+                background: Palette.surface;
+                border-width: 1px;
+                border-color: qdm.has-focus ? Palette.accent : Palette.border-subtle;
+
+                if root.quick-msg == "" : Text {
+                    x: 10px; width: parent.width - 48px; height: parent.height;
+                    text: "Message " + root.member.name;
+                    color: Palette.text-muted; font-size: 13px; vertical-alignment: center; overflow: elide;
+                }
+                HorizontalLayout {
+                    x: 10px; width: parent.width - 16px; height: parent.height; spacing: 6px; cross-axis-alignment: CrossAxisAlignment.center;
+                    qdm := TextInput {
+                        horizontal-stretch: 1; color: Palette.text-primary; font-size: 13px; vertical-alignment: center;
+                        text <=> root.quick-msg;
+                        accepted => {
+                            if (root.quick-msg != "") {
+                                root.send-quick-dm(root.member.id, root.quick-msg);
+                                root.quick-msg = "";
+                                root.close();
+                            }
+                        }
+                    }
+                    IconButton {
+                        box-size: 26px; icon-size: 14px; icon: "send";
+                        available: root.quick-msg != "";
+                        active: root.quick-msg != "";
+                        active-tint: Palette.accent;
+                        clicked => {
+                            root.send-quick-dm(root.member.id, root.quick-msg);
+                            root.quick-msg = "";
+                            root.close();
+                        }
+                    }
+                }
+            }
+
+            // Admin controls (shown only when current user is chatroom admin viewing someone else)
+            if root.viewer-is-admin && !root.member.is-me : VerticalLayout {
+                height: self.preferred-height;
+                alignment: LayoutAlignment.start;
+                spacing: 6px;
+                Rectangle { height: 1px; background: Palette.border-subtle; }
+                Text { text: "ADMIN CONTROLS"; color: Palette.text-muted; font-size: 10px; font-weight: 700; letter-spacing: 0.4px; }
+                HorizontalLayout {
+                    height: 32px;
+                    spacing: 6px;
+                    SecondaryButton {
+                        horizontal-stretch: 1;
+                        label: "Mute";
+                        leading-icon: "mic_off";
+                        clicked => { root.admin-note = true; }
+                    }
+                    SecondaryButton {
+                        horizontal-stretch: 1;
+                        label: "Deafen";
+                        leading-icon: "headset_off";
+                        clicked => { root.admin-note = true; }
+                    }
+                    DestructiveButton {
+                        label: "Kick";
+                        clicked => {
+                            root.kick(root.member.id);
+                            root.close();
+                        }
+                    }
+                }
+                if root.admin-note : Text {
+                    text: "Remote mute and deafen need Worker voice-moderation endpoints (coming soon). Kick and deleting messages are live.";
+                    color: Palette.warning;
+                    font-size: 11px;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Create Channel Dialog (Text or Voice)
+// ---------------------------------------------------------------------------------------------
+
+export component CreateChannelDialog inherits Rectangle {
+    in property <string> room-name: "";
+    in-out property <string> channel-name: "";
+    in-out property <bool> is-voice: false;
+    callback close();
+    callback create(string, string);
+
+    width: 420px;
+    height: dlg.preferred-height;
+    border-radius: Metrics.radius-lg;
+    background: Palette.panel-bg;
+    border-width: 1px;
+    border-color: Palette.border-subtle;
+    drop-shadow-blur: 28px;
+    drop-shadow-color: Palette.shadow;
+    drop-shadow-offset-y: 10px;
+    clip: true;
+
+    TouchArea {}
+
+    dlg := VerticalLayout {
+        width: parent.width;
+        padding: 20px;
+        spacing: 14px;
+
+        HorizontalLayout {
+            height: self.preferred-height;
+            cross-axis-alignment: CrossAxisAlignment.center;
+            VerticalLayout {
+                horizontal-stretch: 1; height: self.preferred-height; alignment: LayoutAlignment.start; spacing: 2px;
+                Text { text: "Create Channel"; color: Palette.text-primary; font-size: 18px; font-weight: 700; }
+                Text { text: "in " + (root.room-name == "" ? "chatroom" : root.room-name); color: Palette.text-secondary; font-size: 12px; }
+            }
+            IconButton { box-size: 30px; icon-size: 18px; icon: "close"; clicked => { root.close(); } }
+        }
+
+        HorizontalLayout {
+            height: 54px;
+            spacing: 10px;
+            Rectangle {
+                horizontal-stretch: 1;
+                border-radius: Metrics.radius-sm;
+                background: !root.is-voice ? Palette.surface-active : Palette.surface;
+                border-width: !root.is-voice ? 1.5px : 1px;
+                border-color: !root.is-voice ? Palette.accent : Palette.border-subtle;
+                HorizontalLayout {
+                    x: 12px; width: parent.width - 24px; height: parent.height; spacing: 8px; cross-axis-alignment: CrossAxisAlignment.center;
+                    Icon { name: "tag"; size: 18px; tint: !root.is-voice ? Palette.accent : Palette.text-secondary; }
+                    Text { text: "Text channel"; color: Palette.text-primary; font-size: 13px; font-weight: 600; }
+                }
+                TouchArea { mouse-cursor: pointer; clicked => { root.is-voice = false; } }
+            }
+            Rectangle {
+                horizontal-stretch: 1;
+                border-radius: Metrics.radius-sm;
+                background: root.is-voice ? Palette.surface-active : Palette.surface;
+                border-width: root.is-voice ? 1.5px : 1px;
+                border-color: root.is-voice ? Palette.accent : Palette.border-subtle;
+                HorizontalLayout {
+                    x: 12px; width: parent.width - 24px; height: parent.height; spacing: 8px; cross-axis-alignment: CrossAxisAlignment.center;
+                    Icon { name: "volume_up"; size: 18px; tint: root.is-voice ? Palette.accent : Palette.text-secondary; }
+                    Text { text: "Voice channel"; color: Palette.text-primary; font-size: 13px; font-weight: 600; }
+                }
+                TouchArea { mouse-cursor: pointer; clicked => { root.is-voice = true; } }
+            }
+        }
+
+        VerticalLayout {
+            height: self.preferred-height; alignment: LayoutAlignment.start; spacing: 6px;
+            Text { text: "Channel Name"; color: Palette.text-primary; font-size: 12px; font-weight: 600; }
+            TextField {
+                text <=> root.channel-name;
+                placeholder: root.is-voice ? "hangout" : "new-channel";
+                accepted => {
+                    if (root.channel-name != "") {
+                        root.create(root.channel-name, root.is-voice ? "voice" : "text");
+                    }
+                }
+            }
+        }
+
+        HorizontalLayout {
+            height: Metrics.control-h;
+            spacing: 10px;
+            SecondaryButton { horizontal-stretch: 1; label: "Cancel"; clicked => { root.close(); } }
+            PrimaryButton {
+                horizontal-stretch: 1;
+                label: "Create Channel";
+                available: root.channel-name != "";
+                clicked => { root.create(root.channel-name, root.is-voice ? "voice" : "text"); }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Join / Create Chatroom Dialogs
+// ---------------------------------------------------------------------------------------------
+
+export component JoinChatroomDialog inherits Rectangle {
+    in-out property <string> invite-code: "";
+    callback close();
+    callback join(string);
+    callback open-create();
+
+    width: 420px;
+    height: dlg.preferred-height;
+    border-radius: Metrics.radius-lg;
+    background: Palette.panel-bg;
+    border-width: 1px;
+    border-color: Palette.border-subtle;
+    drop-shadow-blur: 28px;
+    drop-shadow-color: Palette.shadow;
+    drop-shadow-offset-y: 10px;
+    clip: true;
+
+    TouchArea {}
+
+    dlg := VerticalLayout {
+        width: parent.width;
+        padding: 24px;
+        spacing: 16px;
+
+        Rectangle {
+            height: 28px;
+            IconButton { x: parent.width - self.width + 6px; y: -6px; box-size: 30px; icon-size: 18px; icon: "close"; clicked => { root.close(); } }
+            Text { width: parent.width; height: parent.height; text: "Join a Chatroom"; color: Palette.text-primary; font-size: 20px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+        }
+        Text { text: "Enter an invite code to join an existing chatroom."; color: Palette.text-secondary; font-size: 13px; horizontal-alignment: center; wrap: word-wrap; }
+
+        VerticalLayout {
+            height: self.preferred-height; alignment: LayoutAlignment.start; spacing: 6px;
+            TextField {
+                text <=> root.invite-code;
+                placeholder: "DEMO01";
+                accepted => {
+                    if (root.invite-code != "") { root.join(root.invite-code); }
+                }
+            }
+            Text { text: "Try DEMO01 in demo mode."; color: Palette.text-muted; font-size: 11px; }
+        }
+
+        HorizontalLayout {
+            height: Metrics.control-h;
+            spacing: 10px;
+            SecondaryButton { horizontal-stretch: 1; label: "Cancel"; clicked => { root.close(); } }
+            PrimaryButton { horizontal-stretch: 1; label: "Join"; available: root.invite-code != ""; clicked => { root.join(root.invite-code); } }
+        }
+
+        HorizontalLayout {
+            alignment: LayoutAlignment.center;
+            spacing: 5px;
+            height: 20px;
+            cross-axis-alignment: CrossAxisAlignment.center;
+            Text { text: "Want to start your own?"; color: Palette.text-secondary; font-size: 12px; }
+            Rectangle {
+                height: 20px; width: ct.preferred-width + 4px;
+                ct := Text { text: "Create a chatroom"; color: ca.has-hover ? Palette.accent-hover : Palette.accent; font-size: 12px; font-weight: 600; vertical-alignment: center; }
+                ca := TouchArea { mouse-cursor: pointer; clicked => { root.open-create(); } }
+            }
+        }
+    }
+}
+
+export component CreateChatroomDialog inherits Rectangle {
+    in-out property <string> room-name: "";
+    private property <bool> icon-note: false;
+    callback close();
+    callback back();
+    callback create(string);
+
+    width: 420px;
+    height: dlg.preferred-height;
+    border-radius: Metrics.radius-lg;
+    background: Palette.panel-bg;
+    border-width: 1px;
+    border-color: Palette.border-subtle;
+    drop-shadow-blur: 28px;
+    drop-shadow-color: Palette.shadow;
+    drop-shadow-offset-y: 10px;
+    clip: true;
+
+    TouchArea {}
+
+    dlg := VerticalLayout {
+        width: parent.width;
+        padding: 24px;
+        spacing: 14px;
+
+        Rectangle {
+            height: 28px;
+            IconButton { x: parent.width - self.width + 6px; y: -6px; box-size: 30px; icon-size: 18px; icon: "close"; clicked => { root.close(); } }
+            Text { width: parent.width; height: parent.height; text: "Create Chatroom"; color: Palette.text-primary; font-size: 20px; font-weight: 700; horizontal-alignment: center; vertical-alignment: center; }
+        }
+        Text { text: "Give your chatroom a name and an optional profile picture."; color: Palette.text-secondary; font-size: 13px; horizontal-alignment: center; wrap: word-wrap; }
+
+        HorizontalLayout {
+            alignment: LayoutAlignment.center;
+            height: 86px;
+            ChatroomAvatarPicker {
+                clicked => { root.icon-note = true; }
+            }
+        }
+        if root.icon-note : Text {
+            text: "Profile picture upload isn't wired yet — your chatroom initial is shown.";
+            color: Palette.text-muted; font-size: 11px; horizontal-alignment: center; wrap: word-wrap;
+        }
+
+        VerticalLayout {
+            height: self.preferred-height; alignment: LayoutAlignment.start; spacing: 6px;
+            Text { text: "Chatroom Name *"; color: Palette.text-primary; font-size: 12px; font-weight: 600; }
+            TextField {
+                text <=> root.room-name;
+                placeholder: "My Chatroom";
+                accepted => {
+                    if (root.room-name != "") { root.create(root.room-name); }
+                }
+            }
+            Text { text: "Starts with #general. You become the chatroom admin."; color: Palette.text-muted; font-size: 11px; }
+        }
+
+        HorizontalLayout {
+            height: Metrics.control-h;
+            spacing: 10px;
+            SecondaryButton { label: "Back"; clicked => { root.back(); } }
+            Rectangle { horizontal-stretch: 1; }
+            PrimaryButton { label: "Create"; available: root.room-name != ""; clicked => { root.create(root.room-name); } }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Invite Friends by Link Dialog
+// ---------------------------------------------------------------------------------------------
+
+export component InviteDialog inherits Rectangle {
+    in property <string> room-name: "";
+    in property <[MemberItem]> members;
+    in property <bool> can-invite: false;
+    in property <bool> invite-visible: false;
+    in property <string> invite-code: "";
+    in property <string> invite-expires: "";
+    in property <length> max-h: 520px;
+
+    callback close();
+    callback create-invite();
+    callback copy-code(string);
+    callback send-invite-dm(string);
+
+    width: 440px;
+    height: min(root.max-h, dlg.preferred-height);
+    border-radius: Metrics.radius-lg;
+    background: Palette.panel-bg;
+    border-width: 1px;
+    border-color: Palette.border-subtle;
+    drop-shadow-blur: 28px;
+    drop-shadow-color: Palette.shadow;
+    drop-shadow-offset-y: 10px;
+    clip: true;
+
+    TouchArea {}
+
+    dlg := VerticalLayout {
+        width: parent.width;
+        height: self.preferred-height;
+        alignment: LayoutAlignment.start;
+        spacing: 0px;
+
+        top-hdr := VerticalLayout {
+            padding: 20px;
+            spacing: 12px;
+            height: self.preferred-height;
+            alignment: LayoutAlignment.start;
+
+            HorizontalLayout {
+                height: self.preferred-height; cross-axis-alignment: CrossAxisAlignment.center;
+                VerticalLayout {
+                    horizontal-stretch: 1; height: self.preferred-height; alignment: LayoutAlignment.start; spacing: 2px;
+                    Text { text: "Invite to " + (root.room-name == "" ? "Chatroom" : root.room-name); color: Palette.text-primary; font-size: 18px; font-weight: 700; overflow: elide; }
+                    Text { text: "Share this invite link or send it directly to someone."; color: Palette.text-secondary; font-size: 12px; }
+                }
+                IconButton { box-size: 30px; icon-size: 18px; icon: "close"; clicked => { root.close(); } }
+            }
+
+            HorizontalLayout {
+                height: Metrics.control-h;
+                spacing: 8px;
+                TextField {
+                    horizontal-stretch: 1;
+                    text: root.invite-visible ? root.invite-code : "";
+                    placeholder: "Generate an invite code";
+                    read-only: true;
+                    mono: true;
+                }
+                if root.invite-visible && root.invite-code != "" : PrimaryButton { label: "Copy"; clicked => { root.copy-code(root.invite-code); } }
+                if !root.invite-visible || root.invite-code == "" : PrimaryButton { label: "Generate"; available: root.can-invite; clicked => { root.create-invite(); } }
+            }
+            if root.invite-visible && root.invite-expires != "" : Text {
+                text: "Expires: " + root.invite-expires;
+                color: Palette.text-muted; font-size: 11px;
+            }
+        }
+
+        Rectangle { height: 1px; background: Palette.border-subtle; }
+
+        ScrollView {
+            height: max(84px, min(200px, root.max-h - top-hdr.preferred-height - 1px));
+            content-width: self.width;
+            content-height: max(self.height, ml.preferred-height + 16px);
+            horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+            vertical-scrollbar-policy: ScrollBarPolicy.as-needed;
+
+            ml := VerticalLayout {
+                x: 20px; y: 8px; width: parent.width - 40px; height: self.preferred-height;
+                alignment: LayoutAlignment.start; spacing: 4px;
+                for m in root.members : Rectangle {
+                    visible: !m.is-me;
+                    height: m.is-me ? 0px : 46px;
+                    border-radius: Metrics.radius-sm;
+                    background: rta.has-hover ? Palette.surface : transparent;
+                    rta := TouchArea {}
+                    HorizontalLayout {
+                        x: 6px; width: parent.width - 12px; height: parent.height; spacing: 10px; cross-axis-alignment: CrossAxisAlignment.center;
+                        Avatar { initial: m.initial; tint: m.color; diameter: 30px; show-presence: m.presence != "offline"; presence: m.presence; dot-ring: Palette.panel-bg; }
+                        Text { text: m.name; color: Palette.text-primary; font-size: 13px; font-weight: 600; horizontal-stretch: 1; overflow: elide; }
+                        SecondaryButton { label: "Send"; available: root.invite-visible && root.invite-code != ""; clicked => { root.send-invite-dm(m.id); } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Simple Chatroom Settings Modal (edit name + optional profile picture + invite shortcut)
+// ---------------------------------------------------------------------------------------------
+
+export component ChatroomSettingsDialog inherits Rectangle {
+    in property <string> room-name: "";
+    in property <string> room-initial: "C";
+    in property <bool> is-admin: false;
+    in-out property <string> edit-name: "";
+    private property <bool> save-note: false;
+    callback close();
+    callback open-invite();
+
+    width: 420px;
+    height: dlg.preferred-height;
+    border-radius: Metrics.radius-lg;
+    background: Palette.panel-bg;
+    border-width: 1px;
+    border-color: Palette.border-subtle;
+    drop-shadow-blur: 28px;
+    drop-shadow-color: Palette.shadow;
+    drop-shadow-offset-y: 10px;
+    clip: true;
+
+    TouchArea {}
+
+    dlg := VerticalLayout {
+        width: parent.width;
+        padding: 20px;
+        spacing: 14px;
+
+        HorizontalLayout {
+            height: self.preferred-height; cross-axis-alignment: CrossAxisAlignment.center;
+            Text { text: "Chatroom Settings"; color: Palette.text-primary; font-size: 18px; font-weight: 700; horizontal-stretch: 1; }
+            IconButton { box-size: 30px; icon-size: 18px; icon: "close"; clicked => { root.close(); } }
+        }
+
+        HorizontalLayout {
+            alignment: LayoutAlignment.center;
+            height: 86px;
+            ChatroomAvatarPicker {
+                initial: root.room-initial;
+                clicked => { root.save-note = true; }
+            }
+        }
+
+        VerticalLayout {
+            height: self.preferred-height; alignment: LayoutAlignment.start; spacing: 6px;
+            Text { text: "Chatroom Name"; color: Palette.text-primary; font-size: 12px; font-weight: 600; }
+            TextField {
+                text <=> root.edit-name;
+                placeholder: root.room-name == "" ? "Chatroom name" : root.room-name;
+                read-only: !root.is-admin;
+            }
+        }
+
+        if root.save-note : Text {
+            text: "Preview only — saving chatroom name and profile picture requires an update_space endpoint in client-core.";
+            color: Palette.warning;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+
+        HorizontalLayout {
+            height: Metrics.control-h;
+            spacing: 10px;
+            SecondaryButton { label: "Invite people"; leading-icon: "invite"; clicked => { root.open-invite(); } }
+            Rectangle { horizontal-stretch: 1; }
+            if root.is-admin : PrimaryButton { label: "Save"; clicked => { root.save-note = true; } }
+            if !root.is-admin : SecondaryButton { label: "Close"; clicked => { root.close(); } }
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Screen Share Picker (Entire screen or Window · 480p/720p · 15/30 fps · Audio Mute/Unmute)
+// ---------------------------------------------------------------------------------------------
+
+component ShareSourceCard inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle;
+    in property <string> icon;
+    in property <bool> selected: false;
+    in property <bool> tall: true;
+    callback clicked();
+
+    height: root.tall ? 132px : 54px;
+    border-radius: Metrics.radius-md;
+    background: root.selected ? Palette.surface-active : (ta.has-hover ? Palette.surface-active : Palette.surface);
+    border-width: root.selected ? 2px : 1px;
+    border-color: root.selected ? Palette.accent : Palette.border-subtle;
+
+    if root.tall : VerticalLayout {
+        x: 12px; y: 12px; width: parent.width - 24px; height: parent.height - 24px; spacing: 6px;
+        Rectangle {
+            vertical-stretch: 1; border-radius: Metrics.radius-sm; background: Palette.app-bg;
+            border-width: 1px; border-color: Palette.border-subtle;
+            Icon { name: root.icon; size: 28px; tint: root.selected ? Palette.accent : Palette.text-muted; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; }
+        }
+        HorizontalLayout {
+            height: 18px; spacing: 6px; cross-axis-alignment: CrossAxisAlignment.center;
+            Text { text: root.title; color: Palette.text-primary; font-size: 12px; font-weight: 600; horizontal-stretch: 1; overflow: elide; }
+            Text { text: root.subtitle; color: Palette.text-secondary; font-size: 11px; }
+        }
+    }
+
+    if !root.tall : HorizontalLayout {
+        x: 12px; width: parent.width - 24px; height: parent.height; spacing: 10px; cross-axis-alignment: CrossAxisAlignment.center;
+        Icon { name: root.icon; size: 20px; tint: root.selected ? Palette.accent : Palette.text-secondary; }
+        VerticalLayout {
+            horizontal-stretch: 1; height: self.preferred-height; alignment: LayoutAlignment.center; spacing: 1px;
+            Text { text: root.title; color: Palette.text-primary; font-size: 12px; font-weight: 600; overflow: elide; }
+            Text { text: root.subtitle; color: Palette.text-secondary; font-size: 11px; overflow: elide; }
+        }
+    }
+
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+export component ScreenShareDialog inherits Rectangle {
+    in property <string> channel-name: "Lounge";
+    in property <bool> simulated: false;
+    in-out property <string> selected-target: "Display 1";
+    in-out property <string> selected-res: "720p";
+    in-out property <int> selected-fps: 15;
+    in-out property <bool> audio-muted: false;
+    in property <length> max-h: 640px;
+    callback close();
+    callback confirm(string, string, int, bool);
+
+    width: 600px;
+    height: min(dlg.preferred-height, root.max-h);
+    border-radius: Metrics.radius-lg;
+    background: Palette.panel-bg;
+    border-width: 1px;
+    border-color: Palette.border-subtle;
+    drop-shadow-blur: 28px;
+    drop-shadow-color: Palette.shadow;
+    drop-shadow-offset-y: 10px;
+    clip: true;
+
+    TouchArea {}
+
+    ScrollView {
+        width: parent.width;
+        height: parent.height;
+        content-width: self.width;
+        content-height: max(self.height, dlg.preferred-height);
+        horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+        vertical-scrollbar-policy: ScrollBarPolicy.as-needed;
+
+    dlg := VerticalLayout {
+        width: parent.width;
+        height: self.preferred-height;
+        alignment: LayoutAlignment.start;
+        padding: 20px;
+        spacing: 14px;
+
+        HorizontalLayout {
+            height: self.preferred-height; cross-axis-alignment: CrossAxisAlignment.center;
+            VerticalLayout {
+                horizontal-stretch: 1; height: self.preferred-height; alignment: LayoutAlignment.start; spacing: 2px;
+                Text { text: "Share your screen"; color: Palette.text-primary; font-size: 17px; font-weight: 700; }
+                Text { text: "Stream an entire screen or open application to " + root.channel-name + "."; color: Palette.text-secondary; font-size: 12px; }
+            }
+            IconButton { box-size: 30px; icon-size: 18px; icon: "close"; clicked => { root.close(); } }
+        }
+
+        Text { text: "ENTIRE SCREEN"; color: Palette.text-muted; font-size: 11px; font-weight: 700; letter-spacing: 0.4px; }
+        HorizontalLayout {
+            height: 132px;
+            spacing: 12px;
+            ShareSourceCard {
+                horizontal-stretch: 1; title: "Display 1 (Primary)";
+                subtitle: root.selected-res + " · " + root.selected-fps + " fps";
+                icon: "desktop_windows"; tall: true;
+                selected: root.selected-target == "Display 1";
+                clicked => { root.selected-target = "Display 1"; }
+            }
+            ShareSourceCard {
+                horizontal-stretch: 1; title: "Display 2";
+                subtitle: root.selected-res + " · " + root.selected-fps + " fps";
+                icon: "monitor"; tall: true;
+                selected: root.selected-target == "Display 2";
+                clicked => { root.selected-target = "Display 2"; }
+            }
+        }
+
+        Text { text: "OPEN APPLICATIONS"; color: Palette.text-muted; font-size: 11px; font-weight: 700; letter-spacing: 0.4px; }
+        HorizontalLayout {
+            height: 54px;
+            spacing: 12px;
+            ShareSourceCard {
+                horizontal-stretch: 1; title: "Active Workspace";
+                subtitle: root.selected-res + " · " + root.selected-fps + " fps";
+                icon: "code"; tall: false;
+                selected: root.selected-target == "Active Workspace";
+                clicked => { root.selected-target = "Active Workspace"; }
+            }
+            ShareSourceCard {
+                horizontal-stretch: 1; title: "Terminal Window";
+                subtitle: root.selected-res + " · " + root.selected-fps + " fps";
+                icon: "terminal"; tall: false;
+                selected: root.selected-target == "Terminal Window";
+                clicked => { root.selected-target = "Terminal Window"; }
+            }
+        }
+
+        // Quality (480p / 720p), Frame Rate (15 / 30 fps), Stream Audio (Mute / Unmute)
+        HorizontalLayout {
+            height: self.preferred-height;
+            spacing: 12px;
+            VerticalLayout {
+                horizontal-stretch: 1; height: self.preferred-height; alignment: LayoutAlignment.start; spacing: 6px;
+                Text { text: "RESOLUTION"; color: Palette.text-secondary; font-size: 11px; font-weight: 700; }
+                HorizontalLayout {
+                    height: Metrics.control-h; spacing: 6px;
+                    SecondaryButton { horizontal-stretch: 1; label: "480p"; active: root.selected-res == "480p"; clicked => { root.selected-res = "480p"; } }
+                    SecondaryButton { horizontal-stretch: 1; label: "720p"; active: root.selected-res == "720p"; clicked => { root.selected-res = "720p"; } }
+                }
+            }
+            VerticalLayout {
+                horizontal-stretch: 1; height: self.preferred-height; alignment: LayoutAlignment.start; spacing: 6px;
+                Text { text: "FRAME RATE"; color: Palette.text-secondary; font-size: 11px; font-weight: 700; }
+                HorizontalLayout {
+                    height: Metrics.control-h; spacing: 6px;
+                    SecondaryButton { horizontal-stretch: 1; label: "15 fps"; active: root.selected-fps == 15; clicked => { root.selected-fps = 15; } }
+                    SecondaryButton { horizontal-stretch: 1; label: "30 fps"; active: root.selected-fps == 30; clicked => { root.selected-fps = 30; } }
+                }
+            }
+            VerticalLayout {
+                horizontal-stretch: 1; height: self.preferred-height; alignment: LayoutAlignment.start; spacing: 6px;
+                Text { text: "STREAM AUDIO"; color: Palette.text-secondary; font-size: 11px; font-weight: 700; }
+                SecondaryButton {
+                    label: root.audio-muted ? "Unmute audio" : "Mute audio";
+                    leading-icon: root.audio-muted ? "volume_off" : "volume_up";
+                    icon-tint: root.audio-muted ? Palette.danger : Palette.success;
+                    active: root.audio-muted;
+                    clicked => { root.audio-muted = !root.audio-muted; }
+                }
+            }
+        }
+
+        Text {
+            text: root.simulated
+                ? "Demo simulates stream settings (" + root.selected-res + " · " + root.selected-fps + " fps). Live capture plugs into the native media engine."
+                : "Control-plane sharing flag only until native capture encoding is enabled.";
+            color: Palette.text-muted; font-size: 11px; wrap: word-wrap;
+        }
+
+        HorizontalLayout {
+            height: Metrics.control-h;
+            alignment: LayoutAlignment.end;
+            spacing: 10px;
+            SecondaryButton { label: "Cancel"; clicked => { root.close(); } }
+            PrimaryButton { label: "Share screen"; clicked => { root.confirm(root.selected-target, root.selected-res, root.selected-fps, root.audio-muted); } }
+        }
+    }
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Message Context Menu & Supporting Dialogs
+// ---------------------------------------------------------------------------------------------
+
+export component MessageContextMenu inherits Rectangle {
+    in property <string> msg-id: "";
+    in property <string> author-name: "";
+    in property <string> msg-text: "";
+    in property <bool> can-edit: false;
+    in property <bool> can-delete: false;
+
+    callback close();
+    callback reply(string, string, string);
+    callback edit(string, string, string);
+    callback copy(string);
+    callback remove(string, string);
+
+    width: 192px;
+    height: menu-layout.preferred-height + 8px;
+    border-radius: Metrics.radius-md;
+    background: Palette.panel-bg;
+    border-width: 1px;
+    border-color: Palette.border-subtle;
+    drop-shadow-blur: 20px;
+    drop-shadow-color: Palette.shadow;
+    drop-shadow-offset-y: 6px;
+
+    TouchArea {}
+
+    menu-layout := VerticalLayout {
+        x: 4px; y: 4px; width: parent.width - 8px; height: self.preferred-height; spacing: 2px;
+        ContextMenuRow { label: "Reply"; icon: "reply"; clicked => { root.reply(root.msg-id, root.author-name, root.msg-text); root.close(); } }
+        if root.can-edit : ContextMenuRow { label: "Edit message"; icon: "edit"; clicked => { root.edit(root.msg-id, root.author-name, root.msg-text); root.close(); } }
+        ContextMenuRow { label: "Copy text"; icon: "content_copy"; clicked => { root.copy(root.msg-text); root.close(); } }
+        if root.can-delete : Rectangle { height: 1px; background: Palette.border-subtle; }
+        if root.can-delete : ContextMenuRow { label: "Delete message"; icon: "delete"; danger: true; clicked => { root.remove(root.msg-id, root.author-name); root.close(); } }
+    }
+}
+
+export component DeleteConfirmDialog inherits Rectangle {
+    in property <string> author-name: "";
+    callback cancel();
+    callback confirm();
+
+    width: 390px;
+    height: dl.preferred-height + 44px;
+    border-radius: Metrics.radius-lg;
+    background: Palette.panel-bg;
+    border-width: 1px;
+    border-color: Palette.border-subtle;
+    drop-shadow-blur: 24px;
+    drop-shadow-color: Palette.shadow;
+    drop-shadow-offset-y: 8px;
+
+    TouchArea {}
+
+    dl := VerticalLayout {
+        x: 22px; y: 22px; width: parent.width - 44px; height: self.preferred-height; spacing: 12px;
+        Text { text: "Delete message"; color: Palette.text-primary; font-size: 16px; font-weight: 700; }
+        Text { text: "Delete the message from " + root.author-name + "? This cannot be undone."; color: Palette.text-secondary; font-size: 13px; wrap: word-wrap; }
+        HorizontalLayout {
+            height: Metrics.control-h; alignment: LayoutAlignment.end; spacing: 10px;
+            SecondaryButton { label: "Cancel"; clicked => { root.cancel(); } }
+            DestructiveButton { label: "Delete"; leading-icon: "delete"; clicked => { root.confirm(); } }
+        }
+    }
+}
+
+export component AttachPathDialog inherits Rectangle {
+    in-out property <string> path-text: "";
+    callback cancel();
+    callback submit(string);
+
+    width: 400px;
+    height: al.preferred-height + 44px;
+    border-radius: Metrics.radius-lg;
+    background: Palette.panel-bg;
+    border-width: 1px;
+    border-color: Palette.border-subtle;
+    drop-shadow-blur: 24px;
+    drop-shadow-color: Palette.shadow;
+    drop-shadow-offset-y: 8px;
+
+    TouchArea {}
+
+    al := VerticalLayout {
+        x: 22px; y: 22px; width: parent.width - 44px; height: self.preferred-height; spacing: 12px;
+        Text { text: "Attach a file"; color: Palette.text-primary; font-size: 16px; font-weight: 700; }
+        Text { text: "Enter the full path of a file to upload (1 MB maximum)."; color: Palette.text-secondary; font-size: 13px; wrap: word-wrap; }
+        TextField {
+            text <=> root.path-text;
+            placeholder: "C:\\Users\\you\\Documents\\notes.txt";
+            accepted => { if (root.path-text != "") { root.submit(root.path-text); } }
+        }
+        HorizontalLayout {
+            height: Metrics.control-h; alignment: LayoutAlignment.end; spacing: 10px;
+            SecondaryButton { label: "Cancel"; clicked => { root.cancel(); } }
+            PrimaryButton { label: "Attach"; available: root.path-text != ""; clicked => { root.submit(root.path-text); } }
+        }
+    }
+}

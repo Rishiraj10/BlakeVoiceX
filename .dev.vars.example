@@ -1,0 +1,18 @@
+# Copy this file to `.dev.vars` in the repository root for `wrangler dev`.
+# `.dev.vars` is already listed in the root .gitignore and must never be committed
+# or copied into deployed Worker variables.
+#
+# Local-only auth bypass. When DEV_AUTH_BYPASS=1, requests whose host is localhost,
+# 127.0.0.1, or ::1 skip Firebase verification and accept
+# `Authorization: Bearer dev:<user_id>[:<email>]` (or any bearer token, which maps to
+# the `dev-user` profile). Non-local hosts ignore the bypass and log a warning.
+DEV_AUTH_BYPASS=1
+
+# Placeholder Firebase project id used for local development.
+FIREBASE_PROJECT_ID=blakevoicex-local
+
+# LiveKit settings. The placeholders below let token minting succeed locally, but
+# real voice/screen media requires a real LiveKit server/Cloud project.
+LIVEKIT_URL=wss://your-livekit-host.example
+LIVEKIT_API_KEY=devkey
+LIVEKIT_API_SECRET=devsecret-at-least-32-characters-long

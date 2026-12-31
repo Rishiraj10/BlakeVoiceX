@@ -1,0 +1,34 @@
+#:schema node_modules/wrangler/config-schema.json
+# Cloudflare Worker + SQLite Durable Object hub for BlakeVoiceX.
+#
+# Deploy:  npm install -g wrangler worker-build   (once)
+#          wrangler deploy
+# Local:   wrangler dev   (see docs/WORKER.md and .dev.vars.example)
+
+name = "blakevoicex"
+main = "crates/worker/build/index.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+[build]
+command = "cd crates/worker && worker-build --release"
+
+# Non-secret configuration. Replace the placeholders before deploying.
+[vars]
+FIREBASE_PROJECT_ID = "blakevoicex"
+LIVEKIT_URL = "wss://blakevoicex-86ajl87l.livekit.cloud"
+
+# Secrets are never stored in this file. Set them with:
+#   wrangler secret put LIVEKIT_API_KEY
+#   wrangler secret put LIVEKIT_API_SECRET
+#
+# Local development only (never deploy this):
+#   DEV_AUTH_BYPASS=1 lives in .dev.vars (already ignored by .gitignore).
+
+[[durable_objects.bindings]]
+name = "HUB"
+class_name = "Hub"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["Hub"]

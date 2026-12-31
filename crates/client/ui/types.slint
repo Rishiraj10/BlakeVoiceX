@@ -1,0 +1,128 @@
+// Shared data structs exchanged between the Rust shell (src/bridge.rs) and Slint UI.
+// Re-exported from app.slint so slint-build emits them at the crate module root.
+
+export struct SpaceItem {
+    id: string,
+    name: string,
+    initial: string,
+    unread: int,
+    active: bool,
+}
+
+export struct ChannelItem {
+    id: string,
+    name: string,
+    glyph: string,
+    unread: int,
+    active: bool,
+    voice-count: int,
+    dm-user-id: string,
+    dm-initial: string,
+    dm-color: color,
+    dm-presence: string,
+}
+
+export struct MemberItem {
+    id: string,
+    name: string,
+    username: string,
+    initial: string,
+    color: color,
+    role-name: string,
+    role-tag: string,
+    role-color: color,
+    presence: string,
+    online: bool,
+    away: bool,
+    is-me: bool,
+    is-owner: bool,
+    in-voice: bool,
+    voice-channel: string,
+    voice-speaking: bool,
+    voice-muted: bool,
+    voice-deafened: bool,
+}
+
+export struct AttachmentItem {
+    id: string,
+    name: string,
+    size-label: string,
+}
+
+export struct MessageItem {
+    id: string,
+    author-name: string,
+    initial: string,
+    color: color,
+    text: string,
+    time: string,
+    edited: bool,
+    is-own: bool,
+    pending: bool,
+    failed: bool,
+    grouped: bool,
+    has-reply: bool,
+    reply-author: string,
+    reply-text: string,
+    can-edit: bool,
+    can-delete: bool,
+    has-attachment: bool,
+    attachment-id: string,
+    attachment-name: string,
+    attachment-size: string,
+    attachment-extra: int,
+    attachments-label: string,
+    reactions-label: string,
+    reaction-count: int,
+    r0-emoji: string,
+    r0-count: int,
+    r0-mine: bool,
+    r1-emoji: string,
+    r1-count: int,
+    r1-mine: bool,
+    r2-emoji: string,
+    r2-count: int,
+    r2-mine: bool,
+    r3-emoji: string,
+    r3-count: int,
+    r3-mine: bool,
+}
+
+export struct VoiceParticipantItem {
+    id: string,
+    name: string,
+    initial: string,
+    color: color,
+    muted: bool,
+    deafened: bool,
+    speaking: bool,
+    sharing: bool,
+    is-me: bool,
+}
+
+export struct RoleSummaryItem {
+    id: string,
+    name: string,
+    color: color,
+    member-count: int,
+    perm-view: bool,
+    perm-send: bool,
+    perm-manage-messages: bool,
+    perm-connect: bool,
+    perm-speak: bool,
+    perm-share-screen: bool,
+    perm-kick: bool,
+    perm-ban: bool,
+    perm-manage-channels: bool,
+    perm-admin: bool,
+}
+
+export struct FriendItem {
+    id: string,
+    name: string,
+    username: string,
+    initial: string,
+    color: color,
+    presence: string,
+    online: bool,
+}

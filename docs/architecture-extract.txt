@@ -1,0 +1,398 @@
+BlakeVoiceX: Architecture for a Lightweight 
+Windows Chat App
+Mikey · 31 December 2026
+Summary
+BlakeVoiceX is a native Windows chat and voice app written in Rust. It uses Slint for the UI, 
+Firebase Authentication for login, a Rust backend and database on Cloudflare, and LiveKit 
+Cloud for voice and screen share. A peer-to-peer (P2P) backup takes over before the free 
+limits run out.
+The honest limit: without your own server, a provider can change its free plan. Keeping the 
+protocol in its own crate makes moving easier.
+Scope
+Version 1: accounts, servers (called spaces here), text channels, direct messages, replies, 
+edits, reactions, attachments, presence, typing, unread counts, roles, voice channels, push-
+to-talk, screen share, tray and notifications.
+Not in version 1: bots, plugins, video calls, threads, mobile, federation, end-to-end 
+encrypted text.
+Performance targets
+These are goals to measure against, not guarantees.
+Metric Target
+Cold start to usable window under 1 s
+Idle memory, text only under 150 MB
+Idle CPU about 0%
+In voice, 5 people under 5% CPU
+Installer size under 40 MB
+Message send to receive under 150 ms in-region
+1 / 13
+
+===== PAGE BREAK =====
+
+Free technology stack
+Area Choice Why
+UI Slint Native, no browser engine
+Networking tokio, reqwest, tokio-tungstenite, 
+rustls
+REST and live events
+Login Firebase Authentication through 
+its REST API
+Handles passwords and reset 
+emails
+Backend Cloudflare Workers with 
+workers-rs
+Rust with nothing to host
+Live connections and 
+database
+One Durable Object with SQLite WebSockets and storage in one 
+place
+Serialization serde, rmp-serde (MessagePack) Compact and versionable
+Client cache SQLite with rusqlite Instant startup, offline reading
+Voice and screen LiveKit Cloud and Rust SDK No media server, echo 
+cancellation included
+P2P backup iroh, iroh-gossip Direct encrypted links between 
+PCs
+P2P audio cpal, opus, a WebRTC audio 
+processing library
+Capture, compression, echo 
+removal
+Screen capture windows-capture Uses Windows Graphics 
+Capture
+Windows integration windows, tray-icon, keyring Hotkeys, tray, credential 
+storage
+Logging tracing, tracing-appender Rotating log files
+Installer and updates Velopack Free, delta updates
+Code, builds, releases GitHub, GitHub Actions Free for public repositories
+2 / 13
+
+===== PAGE BREAK =====
+
+Slint license: the royalty-free license covers proprietary desktop apps at no cost if you 
+show attribution, either the AboutSlint  widget in your app or the badge on your public 
+download page. GPLv3 is the other free option.
+Why not the others: Tauri is light but runs a web view, egui redraws in immediate mode and 
+is weaker for polished text-heavy layouts, and iced has a smaller set of ready widgets.
+System overview
++-------------- BlakeVoiceX client --------------+ 
+| Slint UI <-> App state <-> SQLite cache        | 
+|                 Transport layer                | 
++------|-----------------|----------------|------+ 
+       | text            | voice, screen  | backup 
++------v--------+  +-----v--------+  +----v---------+ 
+| Cloudflare    |  | LiveKit      |  | Friends' PCs | 
+| Worker + hub  |  | Cloud        |  | (P2P, iroh)  | 
++---------------+  +--------------+  +--------------+ 
+Sign-in: app <-> Firebase Authentication 
+The Worker checks the Firebase token on connect
+The Worker decides who may join a voice channel and signs a short-lived LiveKit token. 
+Audio and video never pass through your code.
+Transport layer and P2P backup
+The rest of the app only asks the transport layer to send or receive. It never needs to know 
+which path is in use.
+Job Main path Backup path
+Text Cloudflare hub P2P group messages
+Voice LiveKit Cloud Each PC sends audio to every other PC
+Screen share LiveKit Cloud P2P, 1 or 2 viewers
+Finding friends Server member list Saved device keys
+3 / 13
+
+===== PAGE BREAK =====
+
+When it switches
+Trigger Action
+Usage reaches 80% of a free limit Server tells all apps to switch that service
+Quota error, or 3 failed requests in a row App switches by itself
+The limit resets App switches back and uploads P2P messages
+The Worker counts its own requests and writes. It estimates LiveKit minutes from join and 
+leave notices, and download from app reports, so keep the 20% margin. Cloudflare limits 
+reset daily and LiveKit limits monthly. Text and voice switch separately.
+Switching with little or no gap
+1. Connect the backup while the main path still works.
+2. For text, send on both paths briefly and drop duplicates by message ID.
+3. For voice, start P2P audio, confirm every friend is heard, then leave LiveKit.
+4. If someone cannot connect directly, stay on LiveKit while it lasts and show a warning.
+A sudden outage gives no time to prepare, so a short gap is still possible.
+P2P rules
+• Each device has its own key pair. Friends accept only keys on the saved member list.
+• Every message is signed by its author, so nobody can fake it.
+• Only sending, reacting and editing your own messages work. Admin actions wait for the 
+server.
+• An offline friend gets messages when someone who has them is online.
+• Voice suits about 5 to 8 friends.
+• If a direct link fails, iroh uses free public relays, which are rate-limited.
+• Optional later: try P2P voice first to save LiveKit minutes.
+Key flows
+Sign in
+1. The user signs up or in with email and password through Firebase.
+4 / 13
+
+===== PAGE BREAK =====
+
+2. Firebase returns an ID token, valid for about an hour, and a refresh token.
+3. The app keeps the refresh token in Windows Credential Manager.
+4. The app sends the ID token to the Worker, which checks it.
+5. On first sign-in the user picks a username. The server returns spaces, members and 
+device keys.
+6. Signed-in apps can keep using P2P if Firebase is unreachable.
+Open the app
+1. Show cached messages immediately.
+2. Fetch anything newer than the last saved message.
+3. Start listening for live events.
+Send a message
+1. Show it as pending and save it locally.
+2. Hand it to the transport layer.
+3. The hub checks permission, stores it and sends it to members.
+4. Mark it as sent.
+Repository layout
+One Cargo workspace with four crates. Start with few files and split only when one 
+becomes hard to work in.
+blakevoicex/ 
+  Cargo.toml 
+  crates/ 
+    protocol/     # shared types and permissions 
+    worker/       # routes, auth, hub, database, quotas 
+    client-core/  # transport, sync, cache, voice 
+    client/       # window, screens, Windows features 
+  migrations/ 
+  wrangler.toml 
+  .github/workflows/   # build, test, deploy, release
+Keeping client-core  free of UI code lets you test it headlessly and replace the UI toolkit if 
+needed.
+5 / 13
+
+===== PAGE BREAK =====
+
+Client modules
+Module Responsibility
+ui Screens: sign in, space list, channel list, chat, voice bar, settings
+auth Firebase sign-up, sign-in, token refresh, password reset
+state The single source of truth the screens read from
+transport Cloud and P2P paths, and switching between them
+sync Outbox, catch-up, duplicate removal
+cache Local SQLite messages and images
+voice Microphone, speakers, mute, push-to-talk
+screen Capture, sharing and viewing
+windows Tray, notifications, hotkeys, updates
+Client design
+Threads and data flow
+• UI thread: Slint only. It never touches the network or disk.
+• tokio runtime (2 worker threads): REST, WebSocket, downloads.
+• Database thread: owns the SQLite connection and takes requests over a channel.
+• Voice: WebRTC runs its own real-time threads. Your task only controls it.
+Data moves one way: the UI sends a Command  to the core, the core updates state, and it 
+emits a StateChange  that is applied with slint::invoke_from_event_loop . Use bounded 
+channels so a slow consumer cannot grow memory without limit.
+Direction Messages
+Screen to core Send message, open channel, load older, join or leave voice, mute
+Core to screen Messages added or changed, presence, who is speaking, connection 
+state
+6 / 13
+
+===== PAGE BREAK =====
+
+Staying light
+• Keep only the open channel plus a few recent ones in memory, about 200 messages 
+each.
+• Use a virtualized list so off-screen messages are not built.
+• Decode images at display size, and keep a size-capped LRU cache (64 MB in memory, 
+500 MB on disk).
+• Redraw only on change. Pause animations when the window is minimized.
+• Release build: lto = "fat" , codegen-units = 1 , strip = true .
+Windows features
+• Global push-to-talk through Win32 Raw Input, so key press and release both work while 
+a game has focus.
+• Login token in Windows Credential Manager, never in a plain file.
+• Single-instance mutex, tray icon, toast notifications, optional start with Windows.
+Server design
+A Worker receives requests and forwards them to one Durable Object, the hub, which holds 
+your community’s WebSockets and SQLite data.
+Module Job
+routes REST endpoints and WebSocket upgrade
+auth Check Firebase tokens, create profiles, rate limits
+hub Connections and event fan-out
+db All database work
+voice LiveKit tokens and notices
+quota Count usage and announce switches
+files Small attachments, 1 MB cap
+Use hibernating WebSockets so an idle chat costs no compute time. Firebase stores the 
+passwords, so your database never holds them. The Worker checks each token’s signature, 
+project ID and expiry, and caches Google’s public keys.
+7 / 13
+
+===== PAGE BREAK =====
+
+Protocol
+Use REST for actions and history, and one WebSocket per client for live events.
+Endpoint Purpose
+POST /v1/session Check the Firebase token, create the 
+profile on first use
+GET /v1/channels/{id}/messages?
+before=&limit=50
+Older messages
+POST /v1/channels/{id}/messages Send a message
+PATCH  / DELETE /v1/messages/{id} Edit or delete
+POST /v1/sync Upload messages sent over P2P
+POST /v1/channels/{id}/files Upload an attachment
+POST /v1/channels/{id}/voice Get a LiveKit token
+GET /v1/gateway Open the WebSocket
+The server pushes these live events over the WebSocket, encoded as MessagePack.
+Event Carries
+Ready Session, spaces, members, device keys
+Message created or updated Event number, message
+Message deleted Event number, channel, message ID
+Typing Channel, user
+Presence User, status
+Voice state Channel, members
+Transport mode Which path to use, and until when
+Resync required Tells the app to fetch again
+8 / 13
+
+===== PAGE BREAK =====
+
+Reliability rules
+1. Send a heartbeat every 30 s, answered automatically so the hub stays asleep, and drop 
+the connection after two misses.
+2. Reconnect with growing, randomized delays, capped at 30 s.
+3. Number events per session. On resume, replay missed events or ask the app to resync.
+4. The app creates each message ID, so retries and P2P copies never duplicate.
+5. Keep unsent messages in SQLite until confirmed.
+6. Check the protocol version at connect and ask very old apps to update.
+Data model
+Message IDs are ULIDs created by the app. They sort by time and stay unique on both paths 
+without a server.
+Table Main fields
+users Firebase user ID, username
+devices User, public key
+spaces ID, owner, name
+channels ID, space (empty for direct messages), type, name
+members Space, user
+messages ID, channel, author, text, reply to, edit time, signature
+roles and overrides Permissions per role and channel
+dm_members Direct message channel, user
+reactions Message, user, emoji
+attachments Message, name, size, data
+invites Code, space, expiry
+read_states User, channel, last read message
+usage Date, requests, writes, voice minutes
+9 / 13
+
+===== PAGE BREAK =====
+
+Permissions are a u64  bit set: view, send, manage messages, connect, speak, share screen, 
+kick, ban, manage channels, administrator. Compute them in protocol  so client and server 
+agree, but enforce them only on the server.
+Voice and screen share
+1. The client asks to join a voice channel.
+2. The server checks permissions and returns a LiveKit token limited to that room.
+3. The client connects and publishes the microphone through the SDK’s PlatformAudio , 
+which uses WASAPI and WebRTC echo cancellation and noise suppression.
+4. LiveKit webhooks tell your server who joined or left, and it updates everyone’s channel 
+list.
+• Audio: Opus at about 32 kbps, with silence suppression.
+• Screen share: capture with windows-capture  and start at 720p, 15 fps. A weak PC 
+may struggle to encode it, so test early.
+• Free plan budget: 5,000 participant-minutes a month is about 16 hours of calls for 5 
+people. The 50 GB download allowance is about 55 viewer-hours of a 2 Mbps screen 
+share.
+Security
+• TLS everywhere. WebRTC media is encrypted in transit, but LiveKit can access it unless 
+you enable LiveKit’s end-to-end encryption and solve key distribution.
+• Check every Firebase token on the server, and require a verified email.
+• Firebase limits password guessing. The Worker rate limits sending and uploads.
+• Cap upload size (for example 1 MB), generate filenames on the server, serve files as 
+downloads, and check channel permission on every download.
+• Never render HTML from messages. Parse a small Markdown subset into styled text.
+• Confirm before opening links.
+• Run cargo audit  and cargo deny  in CI.
+Free hosting without your own server
+None of these plans needs a credit card. Going over a limit means requests fail until it 
+resets.
+10 / 13
+
+===== PAGE BREAK =====
+
+Service Free allowance Used for
+Firebase Authentication (Spark 
+plan)
+At least 3,000 daily active users, 150 
+password reset emails a day
+Login
+Cloudflare Workers and 
+Durable Objects
+100,000 requests and 100,000 rows 
+written a day, 5 GB storage
+Backend, 
+database
+LiveKit Cloud Build 5,000 participant-minutes and 50 GB 
+download a month, 100 connections
+Voice, screen 
+share
+GitHub public repository Free builds and releases Compiling and 
+shipping
+For text, the write limit runs out first. At an estimated 3 rows per message, that is about 
+30,000 messages a day for the whole group.
+Use the free workers.dev  address, which includes TLS, so you need no domain. Deploy 
+from GitHub Actions and keep API keys in its encrypted secrets.
+For backups, add an owner-only export endpoint and download a copy regularly.
+Not covered: a custom domain and a paid signing certificate. Unsigned installers trigger 
+Windows SmartScreen warnings. Open-source projects can apply to SignPath Foundation 
+for free signing.
+Development tools
+rustup with the MSVC toolchain, Visual Studio Build Tools through a free Community license, 
+VS Code with rust-analyzer. Your laptop (Ryzen 5 5500U, 8 GB RAM, Radeon Vega 8) is 
+enough. Close Unity and extra browser tabs during builds, and let GitHub Actions make 
+releases.
+Testing
+• Unit tests for permissions, protocol round trips and sync logic.
+• Server integration tests against a separate staging Worker.
+• A headless load bot built on client-core .
+• Network tests: pull the cable, switch Wi-Fi, restart the server mid-send.
+• An 8-hour soak test watching memory and handle counts.
+11 / 13
+
+===== PAGE BREAK =====
+
+• Backup tests: force a switch during a chat and a call, then check for lost or doubled 
+messages.
+• Test P2P between two different home networks, not only on one Wi-Fi.
+Build order
+Phase Build Done when
+0. Prove the 
+risks
+Long chat list, a LiveKit call, screen share 
+check
+All three are acceptable
+1. Text core Login, one channel, transport layer (cloud 
+only)
+Two PCs chat reliably
+2. Real chat Spaces, roles, history, cache, reconnect Restarts lose nothing
+3. Voice Voice channels, push-to-talk, devices An hour-long call with no 
+echo
+4. Rich features Files, reactions, direct messages, search Friends use it daily
+5. Screen share Picker and viewer Usable while gaming
+6. Ship Installer, updates, backups, crash logs A stranger can install it
+7. P2P text Backup path, quota counter, upload after 
+reset
+A forced switch loses 
+nothing
+8. P2P voice Audio mesh, echo removal, screen share A call survives a forced 
+switch
+Main risks
+Risk Response
+A free plan changes or a limit is hit Watch usage and keep the backup path 
+tested
+Token checking exceeds the Worker’s 10 ms 
+CPU limit
+Test in phase 0 and use the built-in Web 
+Crypto functions
+Two network paths double the work Ship the cloud path first, then add P2P
+12 / 13
+
+===== PAGE BREAK =====
+
+Risk Response
+Usage count is inaccurate Switch at 80% and also switch on errors
+Switching causes a gap Connect before disconnecting and test often
+Slint falls short for chat text or emoji Test in phase 0, keep the core separate from 
+the UI
+Screen share uses too much CPU Lower resolution and frame rate
+Scope grows toward full Discord Hold the version 1 list
+13 / 13

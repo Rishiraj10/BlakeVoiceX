@@ -1,0 +1,503 @@
+// Message row component covering:
+// - Screen 4: Grouped consecutive messages, reply reference, attachment row, reaction chips
+// - Screen 5: Floating hover action toolbar (react, reply, more/context menu)
+// - Screen 10: Failed-to-send local message card with Retry and Discard actions
+
+import { Palette, Metrics } from "tokens.slint";
+import { Icon } from "icons.slint";
+import { Avatar, IconButton, ReactionChip } from "widgets.slint";
+import { MessageItem } from "types.slint";
+
+export component MessageRow inherits Rectangle {
+    in property <MessageItem> msg;
+    in property <bool> compact: false;
+    in property <bool> actions-active: false;
+    in property <bool> menu-active: false;
+    callback reply(string, string, string);
+    callback edit(string, string, string);
+    callback remove(string, string);
+    callback react(string, string);
+    callback retry(string);
+    callback download(string);
+    callback open-actions(string);
+    callback close-actions();
+    callback open-menu(string, string, string, bool, bool);
+    callback copy(string);
+
+    private property <bool> show-react-picker: false;
+    private property <bool> hovered: row-hover.has-hover || tb-hover.has-hover || root.menu-active || root.actions-active || root.show-react-picker;
+    private property <length> pad-y: root.compact ? (root.msg.grouped ? 2px : 6px) : (root.msg.grouped ? 3px : 10px);
+
+    changed actions-active => {
+        if (!self.actions-active) {
+            root.show-react-picker = false;
+        }
+    }
+
+    height: root.msg.failed ? failed-box.height + 14px : body.preferred-height + root.pad-y * 2;
+    background: transparent;
+
+    // Subtle hover band (sits behind content and buttons)
+    Rectangle {
+        visible: !root.msg.failed;
+        x: 8px;
+        y: 1px;
+        width: parent.width - 16px;
+        height: parent.height - 2px;
+        border-radius: Metrics.radius-sm;
+        background: root.hovered ? Palette.surface : transparent;
+        border-width: (root.menu-active || root.actions-active) ? 1px : 0px;
+        border-color: Palette.border-subtle;
+    }
+
+    // Background sensor: left double-click replies, right-click opens action bar, single-click closes it.
+    row-hover := TouchArea {
+        mouse-cursor: default;
+        clicked => { root.close-actions(); }
+        double-clicked => {
+            if (!root.msg.failed) {
+                root.close-actions();
+                root.reply(root.msg.id, root.msg.author-name, root.msg.text);
+            }
+        }
+        pointer-event(event) => {
+            if (!root.msg.failed && event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                root.show-react-picker = false;
+                root.open-actions(root.msg.id);
+            }
+        }
+    }
+
+    // ---- Failed-to-send card (Screen 10) ---------------------------------------------------
+    failed-box := Rectangle {
+        visible: root.msg.failed;
+        x: 16px;
+        y: 7px;
+        width: parent.width - 32px;
+        height: fail-layout.preferred-height + 24px;
+        border-radius: Metrics.radius-md;
+        background: Palette.panel-bg;
+        border-width: 1px;
+        border-color: Palette.danger;
+
+        fail-layout := HorizontalLayout {
+            x: 12px;
+            y: 12px;
+            width: parent.width - 24px;
+            spacing: 12px;
+            cross-axis-alignment: CrossAxisAlignment.start;
+
+            Avatar {
+                initial: root.msg.initial;
+                tint: root.msg.color;
+                diameter: 36px;
+                dot-ring: Palette.panel-bg;
+            }
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 4px;
+
+                HorizontalLayout {
+                    spacing: 8px;
+                    height: 18px;
+                    Text {
+                        text: root.msg.author-name;
+                        color: Palette.text-primary;
+                        font-size: 13px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: root.msg.time;
+                        color: Palette.text-muted;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                    }
+                }
+
+                Text {
+                    text: root.msg.text;
+                    color: Palette.text-secondary;
+                    font-size: 14px;
+                    wrap: word-wrap;
+                }
+
+                HorizontalLayout {
+                    spacing: 10px;
+                    height: 28px;
+                    cross-axis-alignment: CrossAxisAlignment.center;
+
+                    HorizontalLayout {
+                        spacing: 5px;
+                        cross-axis-alignment: CrossAxisAlignment.center;
+                        Icon {
+                            name: "error";
+                            size: 15px;
+                            tint: Palette.danger;
+                        }
+                        Text {
+                            text: "Failed to send — saved locally";
+                            color: Palette.danger;
+                            font-size: 12px;
+                            vertical-alignment: center;
+                        }
+                    }
+
+                    Rectangle {
+                        height: 24px;
+                        width: retry-txt.preferred-width + 18px;
+                        border-radius: Metrics.radius-xs;
+                        background: retry-ta.has-hover ? Palette.accent-hover : Palette.accent;
+                        retry-txt := Text {
+                            text: "Retry";
+                            color: Palette.on-accent;
+                            font-size: 12px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        retry-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.retry(root.msg.id); }
+                        }
+                    }
+
+                    Rectangle {
+                        height: 24px;
+                        width: disc-txt.preferred-width + 18px;
+                        border-radius: Metrics.radius-xs;
+                        background: disc-ta.has-hover ? Palette.surface-active : Palette.surface;
+                        border-width: 1px;
+                        border-color: Palette.border-subtle;
+                        disc-txt := Text {
+                            text: "Discard";
+                            color: Palette.text-secondary;
+                            font-size: 12px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                        disc-ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.remove(root.msg.id, root.msg.author-name); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- Normal / Pending message row ------------------------------------------------------
+    body := VerticalLayout {
+        visible: !root.msg.failed;
+        x: 16px;
+        y: root.pad-y;
+        width: parent.width - 32px;
+        spacing: 4px;
+
+        // Reply reference strip (Screen 4)
+        if root.msg.has-reply : HorizontalLayout {
+            padding-left: 48px;
+            spacing: 6px;
+            height: 18px;
+            cross-axis-alignment: CrossAxisAlignment.center;
+
+            Icon {
+                name: "reply";
+                size: 14px;
+                tint: Palette.text-muted;
+            }
+            Text {
+                text: root.msg.reply-author;
+                color: Palette.text-secondary;
+                font-size: 12px;
+                font-weight: 600;
+                vertical-alignment: center;
+            }
+            Text {
+                text: root.msg.reply-text;
+                color: Palette.text-muted;
+                font-size: 12px;
+                vertical-alignment: center;
+                horizontal-stretch: 1;
+                overflow: elide;
+            }
+        }
+
+        HorizontalLayout {
+            spacing: 12px;
+            cross-axis-alignment: CrossAxisAlignment.start;
+
+            // Avatar (or empty indent spacer when grouped)
+            if !root.msg.grouped || root.msg.has-reply : Avatar {
+                initial: root.msg.initial;
+                tint: root.msg.color;
+                diameter: 36px;
+                dot-ring: Palette.app-bg;
+            }
+            if root.msg.grouped && !root.msg.has-reply : Rectangle {
+                width: 36px;
+                height: 20px;
+                background: transparent;
+                if root.hovered : Text {
+                    text: root.msg.time;
+                    color: Palette.text-muted;
+                    font-size: 10px;
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                    width: parent.width;
+                    height: parent.height;
+                }
+            }
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 3px;
+
+                if !root.msg.grouped || root.msg.has-reply : HorizontalLayout {
+                    spacing: 8px;
+                    height: 20px;
+                    cross-axis-alignment: CrossAxisAlignment.center;
+
+                    Text {
+                        text: root.msg.author-name;
+                        color: Palette.text-primary;
+                        font-size: 13px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                    Text {
+                        text: root.msg.time;
+                        color: Palette.text-muted;
+                        font-size: 12px;
+                        vertical-alignment: center;
+                    }
+                    if root.msg.edited : Text {
+                        text: "(edited)";
+                        color: Palette.text-muted;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                    }
+                    Rectangle { horizontal-stretch: 1; }
+                    if root.msg.pending : HorizontalLayout {
+                        spacing: 4px;
+                        cross-axis-alignment: CrossAxisAlignment.center;
+                        Icon {
+                            name: "schedule";
+                            size: 13px;
+                            tint: Palette.text-muted;
+                        }
+                        Text {
+                            text: "Sending";
+                            color: Palette.text-muted;
+                            font-size: 11px;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                // Body line (+ inline Sending indicator for grouped rows)
+                HorizontalLayout {
+                    spacing: 8px;
+                    cross-axis-alignment: CrossAxisAlignment.end;
+
+                    Text {
+                        text: root.msg.text;
+                        color: root.msg.pending ? Palette.text-secondary : Palette.text-primary;
+                        font-size: 14px;
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                    }
+                    if root.msg.grouped && !root.msg.has-reply && root.msg.pending : HorizontalLayout {
+                        spacing: 4px;
+                        cross-axis-alignment: CrossAxisAlignment.center;
+                        Icon {
+                            name: "schedule";
+                            size: 13px;
+                            tint: Palette.text-muted;
+                        }
+                        Text {
+                            text: "Sending";
+                            color: Palette.text-muted;
+                            font-size: 11px;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+
+                // Attachment card (Screen 4)
+                if root.msg.has-attachment : Rectangle {
+                    height: 52px;
+                    max-width: 360px;
+                    border-radius: Metrics.radius-md;
+                    background: Palette.panel-bg;
+                    border-width: 1px;
+                    border-color: att-ta.has-hover ? Palette.accent : Palette.border-subtle;
+
+                    HorizontalLayout {
+                        x: 12px;
+                        width: parent.width - 24px;
+                        height: parent.height;
+                        spacing: 10px;
+                        cross-axis-alignment: CrossAxisAlignment.center;
+
+                        Icon {
+                            name: "description";
+                            size: 20px;
+                            tint: Palette.accent;
+                        }
+                        VerticalLayout {
+                            horizontal-stretch: 1;
+                            alignment: LayoutAlignment.center;
+                            spacing: 1px;
+                            Text {
+                                text: root.msg.attachment-name;
+                                color: Palette.text-primary;
+                                font-size: 13px;
+                                font-weight: 600;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: root.msg.attachment-extra > 0
+                                    ? root.msg.attachment-size + "  ·  +" + root.msg.attachment-extra + " more"
+                                    : root.msg.attachment-size;
+                                color: Palette.text-muted;
+                                font-size: 11px;
+                                overflow: elide;
+                            }
+                        }
+                        Icon {
+                            name: "download";
+                            size: 18px;
+                            tint: att-ta.has-hover ? Palette.text-primary : Palette.text-secondary;
+                        }
+                    }
+                    att-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.download(root.msg.attachment-id); }
+                    }
+                }
+
+                // Interactive reaction chips (up to 4 chips + overflow count)
+                if root.msg.reaction-count > 0 : HorizontalLayout {
+                    spacing: 6px;
+                    height: 26px;
+                    alignment: LayoutAlignment.start;
+                    cross-axis-alignment: CrossAxisAlignment.center;
+
+                    if root.msg.r0-emoji != "" : ReactionChip {
+                        emoji: root.msg.r0-emoji;
+                        count: root.msg.r0-count;
+                        mine: root.msg.r0-mine;
+                        clicked => { root.react(root.msg.id, root.msg.r0-emoji); }
+                    }
+                    if root.msg.r1-emoji != "" : ReactionChip {
+                        emoji: root.msg.r1-emoji;
+                        count: root.msg.r1-count;
+                        mine: root.msg.r1-mine;
+                        clicked => { root.react(root.msg.id, root.msg.r1-emoji); }
+                    }
+                    if root.msg.r2-emoji != "" : ReactionChip {
+                        emoji: root.msg.r2-emoji;
+                        count: root.msg.r2-count;
+                        mine: root.msg.r2-mine;
+                        clicked => { root.react(root.msg.id, root.msg.r2-emoji); }
+                    }
+                    if root.msg.r3-emoji != "" : ReactionChip {
+                        emoji: root.msg.r3-emoji;
+                        count: root.msg.r3-count;
+                        mine: root.msg.r3-mine;
+                        clicked => { root.react(root.msg.id, root.msg.r3-emoji); }
+                    }
+                    if root.msg.reaction-count > 4 : Text {
+                        text: "+" + (root.msg.reaction-count - 4);
+                        color: Palette.text-muted;
+                        font-size: 11px;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- Floating action toolbar (shown on right-click) ------------------------------------
+    Rectangle {
+        visible: !root.msg.failed && root.actions-active;
+        x: parent.width - self.width - 18px;
+        y: 4px;
+        width: tb-row.preferred-width + 8px;
+        height: 32px;
+        border-radius: Metrics.radius-sm;
+        background: Palette.panel-bg;
+        border-width: 1px;
+        border-color: Palette.border-subtle;
+        drop-shadow-blur: 10px;
+        drop-shadow-color: Palette.shadow;
+        drop-shadow-offset-y: 2px;
+
+        tb-hover := TouchArea {}
+
+        tb-row := HorizontalLayout {
+            x: 4px;
+            y: 2px;
+            height: 28px;
+            spacing: 2px;
+            cross-axis-alignment: CrossAxisAlignment.center;
+
+            if root.show-react-picker : HorizontalLayout {
+                spacing: 1px;
+                height: 28px;
+                for emoji in ["👍", "❤️", "😂", "🔥", "✅"] : Rectangle {
+                    width: 26px;
+                    height: 26px;
+                    border-radius: Metrics.radius-xs;
+                    background: e-ta.has-hover ? Palette.surface : transparent;
+                    Text {
+                        text: emoji;
+                        font-size: 13px;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                    e-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.react(root.msg.id, emoji);
+                            root.show-react-picker = false;
+                            root.close-actions();
+                        }
+                    }
+                }
+            }
+
+            IconButton {
+                box-size: 26px;
+                icon-size: 16px;
+                icon: "add_reaction";
+                active: root.show-react-picker;
+                clicked => { root.show-react-picker = !root.show-react-picker; }
+            }
+            IconButton {
+                box-size: 26px;
+                icon-size: 16px;
+                icon: "reply";
+                clicked => {
+                    root.show-react-picker = false;
+                    root.close-actions();
+                    root.reply(root.msg.id, root.msg.author-name, root.msg.text);
+                }
+            }
+            IconButton {
+                box-size: 26px;
+                icon-size: 16px;
+                icon: "more_horiz";
+                active: root.menu-active;
+                clicked => {
+                    root.show-react-picker = false;
+                    root.close-actions();
+                    root.open-menu(root.msg.id, root.msg.author-name, root.msg.text, root.msg.can-edit, root.msg.can-delete);
+                }
+            }
+        }
+    }
+}

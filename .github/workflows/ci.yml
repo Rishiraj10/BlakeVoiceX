@@ -1,0 +1,96 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: 1
+
+jobs:
+  native:
+    name: Native tests and client build (Windows)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Protocol tests
+        run: cargo test -p blakevoicex-protocol
+
+      - name: Client core tests
+        run: cargo test -p blakevoicex-client-core
+
+      - name: Build desktop client (debug)
+        run: cargo build -p blakevoicex-client
+
+      - name: Build desktop client (release)
+        run: cargo build -p blakevoicex-client --release
+
+  worker:
+    name: Cloudflare Worker (wasm32)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: ". -> target"
+          key: worker-wasm
+
+      - name: Check Worker for wasm32
+        run: cargo check -p blakevoicex-worker --target wasm32-unknown-unknown
+
+      - name: Build Worker for wasm32 (release)
+        run: cargo build -p blakevoicex-worker --target wasm32-unknown-unknown --release
+
+      - name: Verify wasm artifact
+        run: test -f target/wasm32-unknown-unknown/release/blakevoicex_worker.wasm
+
+  security:
+    name: cargo audit and cargo deny
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install cargo-audit and cargo-deny
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-audit,cargo-deny
+
+      - name: cargo audit
+        run: cargo audit
+
+      - name: cargo deny
+        run: cargo deny check

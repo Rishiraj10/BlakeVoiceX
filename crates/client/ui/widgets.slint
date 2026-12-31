@@ -1,0 +1,931 @@
+// Canonical reusable widgets matching Stitch components/*.html and DESIGN.md.
+
+import { Palette, Metrics } from "tokens.slint";
+import { Icon } from "icons.slint";
+import { SpaceItem, ChannelItem, MemberItem, VoiceParticipantItem } from "types.slint";
+
+export component PresenceDot inherits Rectangle {
+    in property <string> status: "online";
+    in property <length> size: 10px;
+    in property <color> ring-color: Palette.sidebar-bg;
+    in property <length> ring-width: 2px;
+
+    width: root.size;
+    height: root.size;
+    border-radius: root.size / 2;
+    border-width: root.ring-width;
+    border-color: root.ring-color;
+    background:
+        root.status == "online" ? Palette.success :
+        root.status == "away" ? Palette.warning :
+        root.status == "dnd" ? Palette.danger :
+        Palette.text-muted;
+}
+
+export component Avatar inherits Rectangle {
+    in property <string> initial;
+    in property <color> tint: Palette.surface-active;
+    in property <length> diameter: 36px;
+    in property <bool> show-presence: false;
+    in property <string> presence: "online";
+    in property <color> dot-ring: Palette.app-bg;
+    in property <bool> speaking: false;
+    in property <length> ring-border: 0px;
+    in property <color> ring-color: Palette.panel-bg;
+
+    width: root.diameter;
+    height: root.diameter;
+    border-radius: root.diameter / 2;
+    background: root.tint;
+    border-width: root.speaking ? 2px : (root.ring-border > 0px ? root.ring-border : 1px);
+    border-color: root.speaking ? Palette.success : (root.ring-border > 0px ? root.ring-color : Palette.border-subtle);
+
+    Text {
+        text: root.initial;
+        color: Palette.text-primary;
+        font-size: max(9px, root.diameter * 0.36);
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+
+    if root.show-presence : PresenceDot {
+        status: root.presence;
+        size: max(9px, root.diameter * 0.3);
+        ring-color: root.dot-ring;
+        x: root.width - self.width + 1px;
+        y: root.height - self.height + 1px;
+    }
+}
+
+export component UnreadBadge inherits Rectangle {
+    in property <int> count: 0;
+
+    height: 18px;
+    width: max(20px, badge-txt.preferred-width + 12px);
+    border-radius: 9px;
+    background: Palette.accent;
+
+    badge-txt := Text {
+        text: root.count > 99 ? "99+" : root.count;
+        color: Palette.on-accent;
+        font-size: 11px;
+        font-weight: 600;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+export component PrimaryButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> available: true;
+    in property <bool> busy: false;
+    in property <string> leading-icon: "";
+    callback clicked();
+
+    height: Metrics.control-h;
+    min-width: label-row.preferred-width + 28px;
+    border-radius: Metrics.radius-sm;
+    background: (!root.available || root.busy)
+        ? Palette.surface
+        : (ta.pressed ? Palette.accent : (ta.has-hover ? Palette.accent-hover : Palette.accent));
+    opacity: (!root.available || root.busy) ? 0.65 : 1.0;
+    animate background { duration: 120ms; }
+
+    label-row := HorizontalLayout {
+        x: 14px;
+        width: parent.width - 28px;
+        height: parent.height;
+        alignment: LayoutAlignment.center;
+        spacing: 6px;
+        cross-axis-alignment: CrossAxisAlignment.center;
+
+        if root.leading-icon != "" : Icon {
+            name: root.leading-icon;
+            size: 16px;
+            tint: root.available ? Palette.on-accent : Palette.text-muted;
+        }
+        Text {
+            text: root.label;
+            color: root.available ? Palette.on-accent : Palette.text-muted;
+            font-size: 13px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        enabled: root.available && !root.busy;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component SecondaryButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> available: true;
+    in property <string> leading-icon: "";
+    in property <color> icon-tint: Palette.text-secondary;
+    in property <bool> active: false;
+    callback clicked();
+
+    height: Metrics.control-h;
+    min-width: label-row.preferred-width + 24px;
+    border-radius: Metrics.radius-sm;
+    background: root.active
+        ? Palette.surface-active
+        : (ta.pressed ? Palette.surface-active : (ta.has-hover ? Palette.surface-active : Palette.surface));
+    border-width: 1px;
+    border-color: root.active ? Palette.accent : Palette.border-subtle;
+    opacity: root.available ? 1.0 : 0.55;
+    animate background { duration: 120ms; }
+
+    label-row := HorizontalLayout {
+        x: 12px;
+        width: parent.width - 24px;
+        height: parent.height;
+        alignment: LayoutAlignment.center;
+        spacing: 6px;
+        cross-axis-alignment: CrossAxisAlignment.center;
+
+        if root.leading-icon != "" : Icon {
+            name: root.leading-icon;
+            size: 16px;
+            tint: root.icon-tint;
+        }
+        Text {
+            text: root.label;
+            color: Palette.text-primary;
+            font-size: 13px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        enabled: root.available;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component DestructiveButton inherits Rectangle {
+    in property <string> label;
+    in property <bool> available: true;
+    in property <string> leading-icon: "";
+    callback clicked();
+
+    height: Metrics.control-h;
+    min-width: label-row.preferred-width + 26px;
+    border-radius: Metrics.radius-sm;
+    background: Palette.danger;
+    opacity: !root.available ? 0.5 : (ta.has-hover ? 0.9 : 1.0);
+    animate opacity { duration: 120ms; }
+
+    label-row := HorizontalLayout {
+        x: 13px;
+        width: parent.width - 26px;
+        height: parent.height;
+        alignment: LayoutAlignment.center;
+        spacing: 6px;
+        cross-axis-alignment: CrossAxisAlignment.center;
+
+        if root.leading-icon != "" : Icon {
+            name: root.leading-icon;
+            size: 16px;
+            tint: Palette.on-danger;
+        }
+        Text {
+            text: root.label;
+            color: Palette.on-danger;
+            font-size: 13px;
+            font-weight: 600;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        enabled: root.available;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component IconButton inherits Rectangle {
+    in property <string> icon;
+    in property <length> box-size: 32px;
+    in property <length> icon-size: 18px;
+    in property <bool> active: false;
+    in property <bool> danger: false;
+    in property <bool> bordered: false;
+    in property <bool> available: true;
+    in property <color> tint: Palette.text-secondary;
+    in property <color> active-tint: Palette.text-primary;
+    callback clicked();
+
+    width: root.box-size;
+    height: root.box-size;
+    border-radius: Metrics.radius-sm;
+    background: root.active
+        ? Palette.surface-active
+        : (ta.has-hover ? (root.danger ? Palette.danger-soft : Palette.surface) : transparent);
+    border-width: root.bordered ? 1px : 0px;
+    border-color: Palette.border-subtle;
+    opacity: root.available ? 1.0 : 0.45;
+    animate background { duration: 120ms; }
+
+    Icon {
+        name: root.icon;
+        size: root.icon-size;
+        tint: root.danger ? Palette.danger : (root.active ? root.active-tint : (ta.has-hover ? Palette.text-primary : root.tint));
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+    }
+
+    ta := TouchArea {
+        enabled: root.available;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component TextField inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    in property <string> placeholder;
+    in property <bool> invalid: false;
+    in property <bool> read-only: false;
+    in property <bool> mono: false;
+    callback accepted();
+    callback edited(string);
+
+    height: Metrics.control-h;
+    border-radius: Metrics.radius-sm;
+    background: Palette.surface;
+    border-width: 1px;
+    border-color: root.invalid ? Palette.danger : (input.has-focus ? Palette.accent : Palette.border-subtle);
+    animate border-color { duration: 120ms; }
+
+    if root.text == "" : Text {
+        x: 12px;
+        width: parent.width - 24px;
+        height: parent.height;
+        text: root.placeholder;
+        color: Palette.text-muted;
+        font-family: root.mono ? Metrics.font-mono : Metrics.font-ui;
+        font-size: root.mono ? 12px : 14px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    input := TextInput {
+        x: 12px;
+        width: parent.width - 24px;
+        height: parent.height;
+        color: Palette.text-primary;
+        font-family: root.mono ? Metrics.font-mono : Metrics.font-ui;
+        font-size: root.mono ? 12px : 14px;
+        read-only: root.read-only;
+        vertical-alignment: center;
+        edited => { root.edited(self.text); }
+        accepted => { root.accepted(); }
+    }
+}
+
+export component PasswordField inherits Rectangle {
+    in-out property <string> text <=> input.text;
+    in property <string> placeholder;
+    in property <bool> invalid: false;
+    private property <bool> revealed: false;
+    callback accepted();
+    callback edited(string);
+
+    height: Metrics.control-h;
+    border-radius: Metrics.radius-sm;
+    background: Palette.surface;
+    border-width: 1px;
+    border-color: root.invalid ? Palette.danger : (input.has-focus ? Palette.accent : Palette.border-subtle);
+    animate border-color { duration: 120ms; }
+
+    if root.text == "" : Text {
+        x: 12px;
+        width: parent.width - 48px;
+        height: parent.height;
+        text: root.placeholder;
+        color: Palette.text-muted;
+        font-size: 14px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    input := TextInput {
+        x: 12px;
+        width: parent.width - 48px;
+        height: parent.height;
+        color: Palette.text-primary;
+        font-size: 14px;
+        input-type: root.revealed ? InputType.text : InputType.password;
+        vertical-alignment: center;
+        edited => { root.edited(self.text); }
+        accepted => { root.accepted(); }
+    }
+
+    IconButton {
+        x: parent.width - 32px;
+        y: (parent.height - 28px) / 2;
+        box-size: 28px;
+        icon-size: 17px;
+        icon: root.revealed ? "visibility_off" : "visibility";
+        tint: Palette.text-muted;
+        clicked => { root.revealed = !root.revealed; }
+    }
+}
+
+export component ToggleSwitch inherits Rectangle {
+    in-out property <bool> checked: false;
+    callback toggled(bool);
+
+    width: 40px;
+    height: 22px;
+    border-radius: 11px;
+    background: root.checked ? Palette.accent : Palette.surface-active;
+    border-width: 1px;
+    border-color: root.checked ? Palette.accent : Palette.border-subtle;
+    animate background { duration: 120ms; }
+
+    Rectangle {
+        width: 16px;
+        height: 16px;
+        border-radius: 8px;
+        y: 2px;
+        x: root.checked ? root.width - 19px : 2px;
+        background: root.checked ? Palette.on-accent : Palette.text-secondary;
+        animate x { duration: 120ms; }
+    }
+
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            root.checked = !root.checked;
+            root.toggled(root.checked);
+        }
+    }
+}
+
+export component KbdChip inherits Rectangle {
+    in property <string> label;
+
+    height: 22px;
+    width: txt.preferred-width + 14px;
+    border-radius: Metrics.radius-xs;
+    background: Palette.surface;
+    border-width: 1px;
+    border-color: Palette.border-subtle;
+
+    txt := Text {
+        text: root.label;
+        color: Palette.text-primary;
+        font-family: Metrics.font-mono;
+        font-size: 11px;
+        font-weight: 500;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
+export component RoleChip inherits Rectangle {
+    in property <string> label;
+    in property <color> dot-color: Palette.accent;
+
+    height: 22px;
+    width: row.preferred-width + 14px;
+    border-radius: Metrics.radius-xs;
+    background: Palette.surface;
+    border-width: 1px;
+    border-color: Palette.border-subtle;
+
+    row := HorizontalLayout {
+        x: 7px;
+        height: parent.height;
+        spacing: 6px;
+        cross-axis-alignment: CrossAxisAlignment.center;
+
+        Rectangle {
+            width: 8px;
+            height: 8px;
+            border-radius: 4px;
+            background: root.dot-color;
+        }
+        Text {
+            text: root.label;
+            color: Palette.text-primary;
+            font-size: 11px;
+            vertical-alignment: center;
+        }
+    }
+}
+
+export component ContextMenuRow inherits Rectangle {
+    in property <string> label;
+    in property <string> icon;
+    in property <bool> danger: false;
+    callback clicked();
+
+    height: 32px;
+    border-radius: Metrics.radius-xs;
+    background: ta.has-hover ? Palette.surface : transparent;
+
+    HorizontalLayout {
+        x: 8px;
+        width: parent.width - 16px;
+        height: parent.height;
+        spacing: 8px;
+        cross-axis-alignment: CrossAxisAlignment.center;
+
+        Icon {
+            name: root.icon;
+            size: 16px;
+            tint: root.danger ? Palette.danger : Palette.text-secondary;
+        }
+        Text {
+            text: root.label;
+            color: root.danger ? Palette.danger : Palette.text-primary;
+            font-size: 13px;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component SpaceTile inherits Rectangle {
+    in property <SpaceItem> space;
+    callback clicked();
+    callback right-clicked();
+
+    width: Metrics.rail-w;
+    height: 40px;
+    background: transparent;
+
+    // Left active / unread indicator pill
+    if root.space.active : Rectangle {
+        x: 0px;
+        y: 8px;
+        width: 4px;
+        height: 24px;
+        border-radius: 2px;
+        background: Palette.accent;
+    }
+    if !root.space.active && root.space.unread > 0 : Rectangle {
+        x: 0px;
+        y: 16px;
+        width: 4px;
+        height: 8px;
+        border-radius: 2px;
+        background: Palette.text-primary;
+    }
+
+    Rectangle {
+        x: 14px;
+        y: 0px;
+        width: 40px;
+        height: 40px;
+        border-radius: Metrics.radius-md;
+        background: root.space.active ? Palette.accent : (ta.has-hover ? Palette.surface-active : Palette.surface);
+        animate background { duration: 120ms; }
+
+        Text {
+            text: root.space.initial;
+            color: root.space.active ? Palette.on-accent : (ta.has-hover ? Palette.text-primary : Palette.text-secondary);
+            font-size: 14px;
+            font-weight: 600;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+
+        if root.space.unread > 0 && !root.space.active : Rectangle {
+            x: parent.width - self.width + 4px;
+            y: -4px;
+            width: max(18px, ub.preferred-width + 8px);
+            height: 16px;
+            border-radius: 8px;
+            background: Palette.accent;
+            border-width: 2px;
+            border-color: Palette.sidebar-bg;
+            ub := Text {
+                text: root.space.unread > 99 ? "99+" : root.space.unread;
+                color: Palette.on-accent;
+                font-size: 10px;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                root.right-clicked();
+            }
+        }
+    }
+}
+
+export component ChannelNavRow inherits Rectangle {
+    in property <ChannelItem> channel;
+    in property <bool> is-voice: false;
+    in property <bool> voice-active: false;
+    callback clicked();
+
+    height: 36px;
+    border-radius: Metrics.radius-sm;
+    background: root.channel.active ? Palette.surface-active : (ta.has-hover ? Palette.surface : transparent);
+    animate background { duration: 120ms; }
+
+    HorizontalLayout {
+        x: 8px;
+        width: parent.width - 16px;
+        height: parent.height;
+        spacing: 8px;
+        cross-axis-alignment: CrossAxisAlignment.center;
+
+        Icon {
+            name: root.is-voice ? "volume_up" : "tag";
+            size: 17px;
+            tint: root.voice-active ? Palette.success : (root.channel.active || root.channel.unread > 0 ? Palette.text-secondary : Palette.text-muted);
+        }
+        Text {
+            text: root.channel.name;
+            color: (root.channel.active || root.channel.unread > 0) ? Palette.text-primary : (ta.has-hover ? Palette.text-primary : Palette.text-secondary);
+            font-size: 13px;
+            font-weight: (root.channel.active || root.channel.unread > 0) ? 600 : 400;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+        if root.is-voice && root.channel.voice-count > 0 : Text {
+            text: root.channel.voice-count;
+            color: root.voice-active ? Palette.text-primary : Palette.text-muted;
+            font-size: 12px;
+            vertical-alignment: center;
+        }
+        if !root.is-voice && root.channel.unread > 0 : UnreadBadge {
+            count: root.channel.unread;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component DmNavRow inherits Rectangle {
+    in property <ChannelItem> dm;
+    in property <bool> compact: false;
+    callback clicked();
+
+    height: root.compact ? 36px : 40px;
+    border-radius: Metrics.radius-sm;
+    background: root.dm.active ? Palette.surface-active : (ta.has-hover ? Palette.surface : transparent);
+    animate background { duration: 120ms; }
+
+    HorizontalLayout {
+        x: 8px;
+        width: parent.width - 16px;
+        height: parent.height;
+        spacing: 8px;
+        cross-axis-alignment: CrossAxisAlignment.center;
+
+        Avatar {
+            initial: root.dm.dm-initial == "" ? "@" : root.dm.dm-initial;
+            tint: root.dm.dm-color;
+            diameter: root.compact ? 24px : 28px;
+            show-presence: true;
+            presence: root.dm.dm-presence == "" ? "offline" : root.dm.dm-presence;
+            dot-ring: root.dm.active ? Palette.surface-active : Palette.sidebar-bg;
+        }
+        Text {
+            text: root.dm.name;
+            color: (root.dm.active || root.dm.unread > 0) ? Palette.text-primary : (ta.has-hover ? Palette.text-primary : Palette.text-secondary);
+            font-size: 13px;
+            font-weight: (root.dm.active || root.dm.unread > 0) ? 600 : 400;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+        if root.dm.unread > 0 : UnreadBadge {
+            count: root.dm.unread;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component VoiceNestedRow inherits Rectangle {
+    in property <VoiceParticipantItem> participant;
+    callback right-clicked();
+
+    height: 26px;
+
+    HorizontalLayout {
+        x: 24px;
+        width: parent.width - 32px;
+        height: parent.height;
+        spacing: 8px;
+        cross-axis-alignment: CrossAxisAlignment.center;
+
+        Rectangle {
+            width: 20px;
+            height: 20px;
+            border-radius: 10px;
+            background: root.participant.speaking ? Palette.surface-active : Palette.surface;
+            border-width: root.participant.speaking ? 2px : 0px;
+            border-color: Palette.success;
+
+            Text {
+                text: root.participant.initial;
+                color: Palette.text-primary;
+                font-size: 9px;
+                font-weight: 600;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+        Text {
+            text: root.participant.name;
+            color: root.participant.speaking ? Palette.text-primary : Palette.text-secondary;
+            font-size: 12px;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+            overflow: elide;
+        }
+        if root.participant.speaking : Icon {
+            name: "graphic_eq";
+            size: 14px;
+            tint: Palette.success;
+        }
+        if !root.participant.speaking && root.participant.deafened : Icon {
+            name: "headset_off";
+            size: 14px;
+            tint: Palette.text-muted;
+        }
+        if !root.participant.speaking && !root.participant.deafened && root.participant.muted : Icon {
+            name: "mic_off";
+            size: 14px;
+            tint: Palette.text-muted;
+        }
+    }
+
+    TouchArea {
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                root.right-clicked();
+            }
+        }
+    }
+}
+
+export component MemberListRow inherits Rectangle {
+    in property <MemberItem> member;
+    in property <bool> selected: false;
+    callback clicked();
+    callback right-clicked();
+
+    height: 40px;
+    border-radius: Metrics.radius-sm;
+    background: root.selected ? Palette.surface-active : (ta.has-hover ? Palette.surface : transparent);
+    border-width: root.selected ? 1px : 0px;
+    border-color: Palette.border-subtle;
+    animate background { duration: 120ms; }
+
+    HorizontalLayout {
+        x: 8px;
+        width: parent.width - 16px;
+        height: parent.height;
+        spacing: 8px;
+        cross-axis-alignment: CrossAxisAlignment.center;
+
+        Avatar {
+            initial: root.member.initial;
+            tint: root.member.color;
+            diameter: 28px;
+            show-presence: root.member.presence != "offline";
+            presence: root.member.presence;
+            dot-ring: root.selected ? Palette.surface-active : Palette.sidebar-bg;
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: LayoutAlignment.center;
+            spacing: 0px;
+
+            Text {
+                text: root.member.name + (root.member.is-me ? " (You)" : "");
+                color: root.member.presence == "offline"
+                    ? Palette.text-muted
+                    : (root.member.online ? Palette.text-primary : Palette.text-secondary);
+                font-size: 13px;
+                font-weight: (root.member.is-me || root.member.is-owner) ? 600 : 400;
+                overflow: elide;
+            }
+            if root.member.in-voice : Text {
+                text: "In " + root.member.voice-channel;
+                color: root.member.voice-speaking ? Palette.success : Palette.text-muted;
+                font-size: 11px;
+                overflow: elide;
+            }
+            if !root.member.in-voice && root.member.is-owner : Text {
+                text: "Admin";
+                color: Palette.warning;
+                font-size: 11px;
+                overflow: elide;
+            }
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                root.right-clicked();
+            }
+        }
+    }
+}
+
+export component VoiceParticipantCard inherits Rectangle {
+    in property <VoiceParticipantItem> participant;
+    in property <bool> ptt-held: false;
+    callback right-clicked();
+
+    height: 64px;
+    border-radius: Metrics.radius-md;
+    background: Palette.panel-bg;
+    border-width: 1px;
+    border-color: root.participant.speaking ? Palette.success : Palette.border-subtle;
+    animate border-color { duration: 120ms; }
+
+    HorizontalLayout {
+        x: 12px;
+        width: parent.width - 24px;
+        height: parent.height;
+        spacing: 12px;
+        cross-axis-alignment: CrossAxisAlignment.center;
+
+        Avatar {
+            initial: root.participant.initial;
+            tint: root.participant.color;
+            diameter: 40px;
+            speaking: root.participant.speaking;
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: LayoutAlignment.center;
+            spacing: 2px;
+
+            Text {
+                text: root.participant.name + (root.participant.is-me ? " (You)" : "");
+                color: Palette.text-primary;
+                font-size: 13px;
+                font-weight: 600;
+                overflow: elide;
+            }
+            Text {
+                text: root.participant.speaking
+                    ? (root.participant.is-me && root.ptt-held ? "Speaking · Push-to-talk held" : "Speaking")
+                    : (root.participant.deafened
+                        ? "Deafened"
+                        : (root.participant.muted
+                            ? "Muted"
+                            : (root.participant.sharing ? "Sharing screen" : "Connected · Mic open")));
+                color: root.participant.speaking
+                    ? Palette.success
+                    : (root.participant.sharing ? Palette.accent : (root.participant.muted || root.participant.deafened ? Palette.text-muted : Palette.text-secondary));
+                font-size: 12px;
+                overflow: elide;
+            }
+        }
+        Icon {
+            name: root.participant.speaking
+                ? "graphic_eq"
+                : (root.participant.deafened
+                    ? "headset_off"
+                    : (root.participant.muted
+                        ? "mic_off"
+                        : (root.participant.sharing ? "present_to_all" : "mic")));
+            size: 20px;
+            tint: root.participant.speaking
+                ? Palette.success
+                : (root.participant.sharing ? Palette.accent : (root.participant.muted || root.participant.deafened ? Palette.text-muted : Palette.text-secondary));
+        }
+    }
+
+    TouchArea {
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                root.right-clicked();
+            }
+        }
+    }
+}
+
+export component ReactionChip inherits Rectangle {
+    in property <string> emoji;
+    in property <int> count;
+    in property <bool> mine: false;
+    callback clicked();
+
+    height: 24px;
+    width: row.preferred-width + 14px;
+    border-radius: Metrics.radius-sm;
+    background: root.mine ? Palette.surface-active : (ta.has-hover ? Palette.surface-active : Palette.surface);
+    border-width: 1px;
+    border-color: root.mine ? Palette.accent : Palette.border-subtle;
+    animate background { duration: 120ms; }
+
+    row := HorizontalLayout {
+        x: 7px;
+        height: parent.height;
+        spacing: 5px;
+        cross-axis-alignment: CrossAxisAlignment.center;
+
+        Text {
+            text: root.emoji;
+            font-size: 12px;
+            vertical-alignment: center;
+        }
+        Text {
+            text: root.count;
+            color: root.mine ? Palette.text-primary : Palette.text-secondary;
+            font-size: 12px;
+            vertical-alignment: center;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component PermissionCheckRow inherits Rectangle {
+    in property <string> title;
+    in property <string> description;
+    in property <bool> allowed: false;
+
+    height: 50px;
+
+    HorizontalLayout {
+        width: parent.width;
+        height: parent.height;
+        spacing: 12px;
+        cross-axis-alignment: CrossAxisAlignment.center;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: LayoutAlignment.center;
+            spacing: 2px;
+
+            Text {
+                text: root.title;
+                color: Palette.text-primary;
+                font-size: 13px;
+                font-weight: 600;
+            }
+            Text {
+                text: root.description;
+                color: Palette.text-muted;
+                font-size: 12px;
+                overflow: elide;
+            }
+        }
+        Rectangle {
+            width: 18px;
+            height: 18px;
+            border-radius: Metrics.radius-xs;
+            background: root.allowed ? Palette.accent : Palette.surface;
+            border-width: 1px;
+            border-color: root.allowed ? Palette.accent : Palette.border-subtle;
+
+            if root.allowed : Icon {
+                name: "check";
+                size: 12px;
+                tint: Palette.on-accent;
+                stroke-w: 2.4px;
+                x: 3px;
+                y: 3px;
+            }
+        }
+    }
+}

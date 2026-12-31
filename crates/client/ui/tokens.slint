@@ -1,0 +1,107 @@
+// BlakeVoiceX Design System tokens — mapped directly from Stitch DESIGN.md.
+// Dark-first, Windows-native neutral slate layers with sparing periwinkle accent.
+
+export global Palette {
+    out property <color> app-bg: #17191F;
+    out property <color> sidebar-bg: #1D2028;
+    out property <color> panel-bg: #222630;
+    out property <color> surface: #292E3A;
+    out property <color> surface-active: #343B4A;
+    out property <color> border-subtle: #343A46;
+
+    out property <color> text-primary: #F2F4F8;
+    out property <color> text-secondary: #A8AFBD;
+    out property <color> text-muted: #858E9D;
+
+    out property <color> accent: #7189F5;
+    out property <color> accent-hover: #8298FF;
+    out property <color> accent-soft: rgba(113, 137, 245, 0.16);
+    out property <color> on-accent: #111318;
+
+    out property <color> success: #42B883;
+    out property <color> success-soft: rgba(66, 184, 131, 0.14);
+    out property <color> on-success: #0D1712;
+
+    out property <color> warning: #E5AC58;
+    out property <color> warning-soft: rgba(229, 172, 88, 0.14);
+    out property <color> on-warning: #1A140B;
+
+    out property <color> danger: #E16B73;
+    out property <color> danger-soft: rgba(225, 107, 115, 0.14);
+    out property <color> on-danger: #1A0D0E;
+
+    out property <color> scrim: rgba(9, 11, 15, 0.64);
+    out property <color> shadow: rgba(0, 0, 0, 0.44);
+}
+
+export global Metrics {
+    out property <length> space-1: 4px;
+    out property <length> space-2: 8px;
+    out property <length> space-3: 12px;
+    out property <length> space-4: 16px;
+    out property <length> space-5: 20px;
+    out property <length> space-6: 24px;
+    out property <length> space-8: 32px;
+
+    out property <length> radius-xs: 4px;
+    out property <length> radius-sm: 6px;
+    out property <length> radius-md: 8px;
+    out property <length> radius-lg: 10px;
+
+    out property <length> titlebar-h: 32px;
+    out property <length> header-h: 48px;
+    out property <length> rail-w: 68px;
+    out property <length> sidebar-w: 240px;
+    out property <length> member-w: 240px;
+    out property <length> control-h: 36px;
+
+    out property <string> font-ui: "Segoe UI Variable";
+    out property <string> font-mono: "Cascadia Mono";
+}
+
+// Original BlakeVoiceX 4-bar waveform mark from all 12 Stitch screens.
+export component BrandMark inherits Rectangle {
+    in property <length> size: 16px;
+    in property <color> tint: Palette.accent;
+
+    width: root.size;
+    height: root.size;
+    background: transparent;
+
+    Rectangle {
+        x: root.size * 3 / 24;
+        y: root.size * 6 / 24;
+        width: root.size * 3 / 24;
+        height: root.size * 12 / 24;
+        border-radius: self.width / 2;
+        background: root.tint;
+        opacity: 0.6;
+    }
+    Rectangle {
+        x: root.size * 8.5 / 24;
+        y: root.size * 3 / 24;
+        width: root.size * 3 / 24;
+        height: root.size * 18 / 24;
+        border-radius: self.width / 2;
+        background: root.tint;
+        opacity: 1.0;
+    }
+    Rectangle {
+        x: root.size * 14 / 24;
+        y: root.size * 7 / 24;
+        width: root.size * 3 / 24;
+        height: root.size * 10 / 24;
+        border-radius: self.width / 2;
+        background: root.tint;
+        opacity: 0.85;
+    }
+    Rectangle {
+        x: root.size * 19.5 / 24;
+        y: root.size * 9 / 24;
+        width: root.size * 2.5 / 24;
+        height: root.size * 6 / 24;
+        border-radius: self.width / 2;
+        background: root.tint;
+        opacity: 0.5;
+    }
+}

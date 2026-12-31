@@ -1,0 +1,548 @@
+// Focused, lightweight Account & Audio/Camera page for BlakeVoiceX.
+// Strictly top-aligned layouts with Sign out pinned to the bottom.
+
+import { ScrollView, AboutSlint } from "std-widgets.slint";
+import { Palette, Metrics } from "tokens.slint";
+import { Icon } from "icons.slint";
+import {
+    Avatar,
+    PrimaryButton,
+    SecondaryButton,
+    DestructiveButton,
+    TextField,
+    ToggleSwitch,
+    KbdChip,
+} from "widgets.slint";
+
+component NavItem inherits Rectangle {
+    in property <string> label;
+    in property <string> icon;
+    in property <bool> active: false;
+    callback clicked();
+
+    height: 36px;
+    border-radius: Metrics.radius-sm;
+    background: root.active ? Palette.surface-active : (ta.has-hover ? Palette.surface : transparent);
+
+    HorizontalLayout {
+        x: 8px; width: parent.width - 16px; height: parent.height; spacing: 8px; cross-axis-alignment: CrossAxisAlignment.center;
+        Icon { name: root.icon; size: 17px; tint: root.active ? Palette.text-primary : Palette.text-muted; }
+        Text {
+            text: root.label;
+            color: root.active ? Palette.text-primary : Palette.text-secondary;
+            font-size: 13px; font-weight: 600; vertical-alignment: center; horizontal-stretch: 1; overflow: elide;
+        }
+    }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+}
+
+component DevicePickerRow inherits VerticalLayout {
+    in property <string> label;
+    in property <[string]> options;
+    in-out property <int> selected-idx: 0;
+    in property <bool> expanded: false;
+    callback toggle();
+    callback picked(int);
+
+    height: self.preferred-height;
+    alignment: LayoutAlignment.start;
+    spacing: 4px;
+
+    Rectangle {
+        height: 48px;
+        border-radius: Metrics.radius-sm;
+        background: hdr-ta.has-hover || root.expanded ? Palette.surface-active : Palette.surface;
+        border-width: 1px;
+        border-color: root.expanded ? Palette.accent : Palette.border-subtle;
+
+        HorizontalLayout {
+            x: 12px;
+            width: parent.width - 24px;
+            height: parent.height;
+            spacing: 10px;
+            cross-axis-alignment: CrossAxisAlignment.center;
+
+            VerticalLayout {
+                horizontal-stretch: 1;
+                height: self.preferred-height;
+                alignment: LayoutAlignment.center;
+                spacing: 1px;
+                Text { text: root.label; color: Palette.text-primary; font-size: 13px; font-weight: 600; }
+                Text {
+                    text: root.selected-idx >= 0 && root.selected-idx < root.options.length ? root.options[root.selected-idx] : "";
+                    color: Palette.text-muted; font-size: 11px; overflow: elide;
+                }
+            }
+            Icon {
+                name: root.expanded ? "expand_more" : "chevron_right";
+                size: 16px;
+                tint: root.expanded ? Palette.accent : Palette.text-secondary;
+            }
+        }
+        hdr-ta := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.toggle(); }
+        }
+    }
+
+    if root.expanded : Rectangle {
+        height: opt-col.preferred-height + 8px;
+        border-radius: Metrics.radius-sm;
+        background: Palette.app-bg;
+        border-width: 1px;
+        border-color: Palette.border-subtle;
+
+        opt-col := VerticalLayout {
+            x: 4px; y: 4px; width: parent.width - 8px; height: self.preferred-height;
+            alignment: LayoutAlignment.start; spacing: 2px;
+
+            for opt[i] in root.options : Rectangle {
+                height: 34px;
+                border-radius: Metrics.radius-xs;
+                background: root.selected-idx == i ? Palette.surface-active : (ota.has-hover ? Palette.surface : transparent);
+                HorizontalLayout {
+                    x: 10px; width: parent.width - 20px; height: parent.height; spacing: 8px; cross-axis-alignment: CrossAxisAlignment.center;
+                    Text { text: opt; color: Palette.text-primary; font-size: 12px; horizontal-stretch: 1; overflow: elide; }
+                    Rectangle {
+                        width: 16px; height: 16px; border-radius: 8px;
+                        background: root.selected-idx == i ? Palette.accent : transparent;
+                        border-width: 1.5px;
+                        border-color: root.selected-idx == i ? Palette.accent : Palette.text-muted;
+                        if root.selected-idx == i : Rectangle { x: 4px; y: 4px; width: 8px; height: 8px; border-radius: 4px; background: #FFFFFF; }
+                    }
+                }
+                ota := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { root.picked(i); }
+                }
+            }
+        }
+    }
+}
+
+component VolumeSliderRow inherits VerticalLayout {
+    in property <string> label;
+    in-out property <int> value: 100;
+
+    height: self.preferred-height;
+    alignment: LayoutAlignment.start;
+    spacing: 6px;
+
+    HorizontalLayout {
+        height: 16px;
+        Text { text: root.label; color: Palette.text-primary; font-size: 13px; font-weight: 600; horizontal-stretch: 1; }
+        Text { text: root.value + "%"; color: Palette.text-secondary; font-size: 11px; }
+    }
+    Rectangle {
+        height: 18px;
+        Rectangle { y: 7px; width: parent.width; height: 4px; border-radius: 2px; background: Palette.surface-active; }
+        Rectangle { y: 7px; width: parent.width * root.value / 100; height: 4px; border-radius: 2px; background: Palette.accent; }
+        Rectangle {
+            x: max(0px, min(parent.width - 14px, parent.width * root.value / 100 - 7px));
+            y: 2px; width: 14px; height: 14px; border-radius: 7px; background: #FFFFFF;
+        }
+        TouchArea {
+            mouse-cursor: pointer;
+            moved => {
+                if (self.pressed) {
+                    root.value = max(0, min(100, Math.round((self.mouse-x / self.width) * 100)));
+                }
+            }
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                    root.value = max(0, min(100, Math.round((self.mouse-x / self.width) * 100)));
+                }
+            }
+        }
+    }
+}
+
+export component SettingsView inherits Rectangle {
+    in property <bool> mode-demo: false;
+    in property <string> mode-label: "";
+    in property <string> server-host: "";
+    in property <string> app-version: "0.1.0";
+    in property <string> ptt-key-label: "X";
+    in property <bool> hotkey-armed: false;
+    in property <string> me-name: "";
+    in property <string> me-username: "";
+    in property <string> me-email: "";
+    in property <string> me-initial: "";
+    in property <color> me-color: #7189F5;
+    in property <string> me-presence: "online";
+    in property <string> connection-label: "";
+    in property <string> connection-detail: "";
+    in property <bool> backup-text: false;
+    in property <bool> backup-voice: false;
+    in property <string> transport-text-label: "";
+    in property <string> transport-text-detail: "";
+    in property <string> transport-voice-label: "";
+    in property <string> transport-voice-detail: "";
+
+    in-out property <int> tab: 0; // 0=My Account, 1=Audio & Camera, 2=About
+    in property <[string]> mic-devices: ["Detecting microphones…"];
+    in property <[string]> out-devices: ["Detecting speakers…"];
+    in property <[string]> cam-devices: ["Detecting cameras…"];
+    in-out property <int> mic-device-idx: 0;
+    in-out property <int> out-device-idx: 0;
+    in-out property <int> cam-device-idx: 0;
+    in-out property <int> input-volume: 100;
+    in-out property <int> output-volume: 50;
+    private property <int> open-picker: -1; // 0=mic, 1=output, 2=camera
+    private property <bool> email-revealed: false;
+    private property <string> app-display-name: "";
+    private property <string> app-username: "";
+    private property <bool> profile-save-note: false;
+
+    callback close();
+    callback sign-out();
+    callback set-presence(string);
+    callback arm-ptt(bool);
+    callback refresh-devices();
+    callback demo-set-backup(bool);
+    callback demo-simulate-incoming();
+
+    background: Palette.app-bg;
+
+    HorizontalLayout {
+        width: parent.width;
+        height: parent.height;
+        spacing: 0px;
+
+        // Left sidebar (responsive)
+        Rectangle {
+            width: root.width < 860px ? 176px : 220px;
+            background: Palette.sidebar-bg;
+
+            VerticalLayout {
+                x: 14px; y: 16px; width: parent.width - 28px; height: parent.height - 32px; spacing: 14px;
+
+                HorizontalLayout {
+                    height: 32px; cross-axis-alignment: CrossAxisAlignment.center;
+                    Text { text: "My Account"; color: Palette.text-primary; font-size: 14px; font-weight: 700; horizontal-stretch: 1; }
+                    Rectangle {
+                        height: 24px; width: er.preferred-width + 14px; border-radius: Metrics.radius-xs;
+                        background: eta.has-hover ? Palette.surface-active : Palette.surface;
+                        er := HorizontalLayout {
+                            x: 7px; height: parent.height; spacing: 4px; cross-axis-alignment: CrossAxisAlignment.center;
+                            Icon { name: "close"; size: 13px; tint: Palette.text-secondary; }
+                            Text { text: "Esc"; color: Palette.text-secondary; font-size: 11px; vertical-alignment: center; }
+                        }
+                        eta := TouchArea { mouse-cursor: pointer; clicked => { root.close(); } }
+                    }
+                }
+
+                VerticalLayout {
+                    height: self.preferred-height; alignment: LayoutAlignment.start; spacing: 4px;
+                    NavItem { label: "Account"; icon: "person"; active: root.tab == 0; clicked => { root.tab = 0; } }
+                    NavItem { label: "Audio & Camera"; icon: "mic"; active: root.tab == 1; clicked => { root.tab = 1; } }
+                    NavItem { label: "About"; icon: "info"; active: root.tab == 2; clicked => { root.tab = 2; } }
+                }
+
+                Rectangle { vertical-stretch: 1; min-height: 0px; }
+
+                DestructiveButton {
+                    label: "Sign out";
+                    leading-icon: "logout";
+                    clicked => {
+                        root.close();
+                        root.sign-out();
+                    }
+                }
+            }
+
+            Rectangle { x: parent.width - 1px; y: 0; width: 1px; height: parent.height; background: Palette.border-subtle; }
+        }
+
+        // Content area
+        ScrollView {
+            horizontal-stretch: 1;
+            content-width: self.width;
+            content-height: max(self.height, body.preferred-height + 64px);
+            horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+            vertical-scrollbar-policy: ScrollBarPolicy.as-needed;
+
+            body := VerticalLayout {
+                x: root.width < 860px ? 16px : 32px;
+                y: 24px;
+                width: min(640px, parent.width - (root.width < 860px ? 32px : 64px));
+                height: self.preferred-height;
+                alignment: LayoutAlignment.start;
+                spacing: 18px;
+
+                // ---- Tab 0: Account ----
+                if root.tab == 0 : VerticalLayout {
+                    height: self.preferred-height; alignment: LayoutAlignment.start; spacing: 16px;
+
+                    Text { text: "My Account"; color: Palette.text-primary; font-size: 18px; font-weight: 700; }
+
+                    Rectangle {
+                        height: prof-c.preferred-height + 28px; border-radius: Metrics.radius-md;
+                        background: Palette.panel-bg; border-width: 1px; border-color: Palette.border-subtle;
+                        prof-c := VerticalLayout {
+                            x: 18px; y: 14px; width: parent.width - 36px; height: self.preferred-height;
+                            alignment: LayoutAlignment.start; spacing: 10px;
+
+                            HorizontalLayout {
+                                height: 54px; spacing: 14px; cross-axis-alignment: CrossAxisAlignment.center;
+                                Avatar {
+                                    initial: root.me-initial == "" ? "?" : root.me-initial;
+                                    tint: root.me-color; diameter: 52px;
+                                    show-presence: true; presence: root.me-presence; dot-ring: Palette.panel-bg;
+                                }
+                                VerticalLayout {
+                                    horizontal-stretch: 1; height: self.preferred-height; alignment: LayoutAlignment.center; spacing: 2px;
+                                    Text {
+                                        text: root.app-display-name != "" ? root.app-display-name : (root.me-name == "" ? "Not signed in" : root.me-name);
+                                        color: Palette.text-primary; font-size: 16px; font-weight: 700; overflow: elide;
+                                    }
+                                    Text {
+                                        text: "@" + (root.app-username != "" ? root.app-username : root.me-username) + " · " + root.mode-label + " mode";
+                                        color: Palette.text-secondary; font-size: 12px; overflow: elide;
+                                    }
+                                }
+                                SecondaryButton {
+                                    label: "Change photo";
+                                    leading-icon: "camera";
+                                    clicked => { root.profile-save-note = true; }
+                                }
+                            }
+
+                            Rectangle { height: 1px; background: Palette.border-subtle; }
+
+                            HorizontalLayout {
+                                height: self.preferred-height; spacing: 12px;
+                                VerticalLayout {
+                                    horizontal-stretch: 1; height: self.preferred-height; alignment: LayoutAlignment.start; spacing: 4px;
+                                    Text { text: "App display name"; color: Palette.text-secondary; font-size: 11px; font-weight: 600; }
+                                    TextField {
+                                        text <=> root.app-display-name;
+                                        placeholder: root.me-name == "" ? "Display name" : root.me-name;
+                                    }
+                                }
+                                VerticalLayout {
+                                    horizontal-stretch: 1; height: self.preferred-height; alignment: LayoutAlignment.start; spacing: 4px;
+                                    Text { text: "App username"; color: Palette.text-secondary; font-size: 11px; font-weight: 600; }
+                                    TextField {
+                                        text <=> root.app-username;
+                                        placeholder: root.me-username == "" ? "username" : root.me-username;
+                                    }
+                                }
+                            }
+                            Text {
+                                text: "Edits apply inside BlakeVoiceX only — your Google account name and photo stay unchanged.";
+                                color: Palette.text-muted; font-size: 11px; wrap: word-wrap;
+                            }
+                            HorizontalLayout {
+                                height: Metrics.control-h; alignment: LayoutAlignment.start; spacing: 10px; cross-axis-alignment: CrossAxisAlignment.center;
+                                PrimaryButton { label: "Save profile"; clicked => { root.profile-save-note = true; } }
+                                if root.profile-save-note : Text {
+                                    text: "Preview only — saving profile edits needs an update_profile API in client-core.";
+                                    color: Palette.warning; font-size: 11px; wrap: word-wrap; horizontal-stretch: 1;
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        height: info-c.preferred-height + 28px; border-radius: Metrics.radius-md;
+                        background: Palette.panel-bg; border-width: 1px; border-color: Palette.border-subtle;
+                        info-c := VerticalLayout {
+                            x: 18px; y: 14px; width: parent.width - 36px; height: self.preferred-height;
+                            alignment: LayoutAlignment.start; spacing: 10px;
+                            HorizontalLayout {
+                                height: 22px; cross-axis-alignment: CrossAxisAlignment.center;
+                                Text { text: "Email"; color: Palette.text-secondary; font-size: 12px; horizontal-stretch: 1; }
+                                Text {
+                                    text: root.me-email == "" ? "Not set" : (root.email-revealed ? root.me-email : "••••••••••");
+                                    color: Palette.text-primary; font-size: 13px;
+                                }
+                                if root.me-email != "" : Rectangle {
+                                    width: rvt.preferred-width + 10px; height: 22px;
+                                    rvt := Text {
+                                        text: root.email-revealed ? "Hide" : "Reveal";
+                                        color: rvta.has-hover ? Palette.accent-hover : Palette.accent;
+                                        font-size: 12px; font-weight: 600; horizontal-alignment: right; vertical-alignment: center;
+                                    }
+                                    rvta := TouchArea { mouse-cursor: pointer; clicked => { root.email-revealed = !root.email-revealed; } }
+                                }
+                            }
+                            Rectangle { height: 1px; background: Palette.border-subtle; }
+                            HorizontalLayout {
+                                height: 22px; cross-axis-alignment: CrossAxisAlignment.center;
+                                Text { text: "Server"; color: Palette.text-secondary; font-size: 12px; horizontal-stretch: 1; }
+                                Text { text: root.server-host; color: Palette.text-primary; font-size: 12px; }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        height: pres-c.preferred-height + 28px; border-radius: Metrics.radius-md;
+                        background: Palette.panel-bg; border-width: 1px; border-color: Palette.border-subtle;
+                        pres-c := VerticalLayout {
+                            x: 18px; y: 14px; width: parent.width - 36px; height: self.preferred-height;
+                            alignment: LayoutAlignment.start; spacing: 10px;
+                            Text { text: "Status"; color: Palette.text-primary; font-size: 13px; font-weight: 600; }
+                            HorizontalLayout {
+                                height: Metrics.control-h; spacing: 8px; alignment: LayoutAlignment.start;
+                                SecondaryButton { label: "Online"; active: root.me-presence == "online"; clicked => { root.set-presence("online"); } }
+                                SecondaryButton { label: "Away"; active: root.me-presence == "away"; clicked => { root.set-presence("away"); } }
+                                SecondaryButton { label: "Busy"; active: root.me-presence == "dnd"; clicked => { root.set-presence("dnd"); } }
+                                SecondaryButton { label: "Offline"; active: root.me-presence == "offline"; clicked => { root.set-presence("offline"); } }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        height: conn-c.preferred-height + 28px; border-radius: Metrics.radius-md;
+                        background: Palette.panel-bg; border-width: 1px; border-color: Palette.border-subtle;
+                        conn-c := VerticalLayout {
+                            x: 18px; y: 14px; width: parent.width - 36px; height: self.preferred-height;
+                            alignment: LayoutAlignment.start; spacing: 8px;
+                            Text { text: "Connection"; color: Palette.text-primary; font-size: 13px; font-weight: 600; }
+                            Text { text: root.connection-label + (root.connection-detail == "" ? "" : " — " + root.connection-detail); color: Palette.text-secondary; font-size: 12px; wrap: word-wrap; }
+                            Text { text: "Text: " + root.transport-text-label; color: root.backup-text ? Palette.warning : Palette.text-muted; font-size: 12px; }
+                            Text { text: "Voice: " + root.transport-voice-label; color: root.backup-voice ? Palette.warning : Palette.text-muted; font-size: 12px; }
+                            if root.mode-demo : Rectangle { height: 1px; background: Palette.border-subtle; }
+                            if root.mode-demo : HorizontalLayout {
+                                height: 28px; cross-axis-alignment: CrossAxisAlignment.center;
+                                Text { text: "Simulate P2P backup mode"; color: Palette.text-primary; font-size: 12px; horizontal-stretch: 1; }
+                                ToggleSwitch { checked: root.backup-text; toggled(e) => { root.demo-set-backup(e); } }
+                            }
+                            if root.mode-demo : HorizontalLayout {
+                                height: Metrics.control-h; alignment: LayoutAlignment.start;
+                                SecondaryButton { label: "Simulate incoming message"; clicked => { root.demo-simulate-incoming(); } }
+                            }
+                        }
+                    }
+                }
+
+                // ---- Tab 1: Audio & Camera ----
+                if root.tab == 1 : VerticalLayout {
+                    height: self.preferred-height; alignment: LayoutAlignment.start; spacing: 16px;
+
+                    HorizontalLayout {
+                        height: 32px; cross-axis-alignment: CrossAxisAlignment.center; spacing: 10px;
+                        Text { text: "Audio & Camera"; color: Palette.text-primary; font-size: 18px; font-weight: 700; horizontal-stretch: 1; }
+                        SecondaryButton {
+                            label: "Detect devices";
+                            leading-icon: "refresh";
+                            clicked => { root.refresh-devices(); }
+                        }
+                    }
+
+                    Rectangle {
+                        height: ac-c.preferred-height + 28px; border-radius: Metrics.radius-md;
+                        background: Palette.panel-bg; border-width: 1px; border-color: Palette.border-subtle;
+                        ac-c := VerticalLayout {
+                            x: 18px; y: 14px; width: parent.width - 36px; height: self.preferred-height;
+                            alignment: LayoutAlignment.start; spacing: 14px;
+
+                            DevicePickerRow {
+                                label: "Input Device";
+                                options: root.mic-devices;
+                                selected-idx: root.mic-device-idx;
+                                expanded: root.open-picker == 0;
+                                toggle => { root.open-picker = root.open-picker == 0 ? -1 : 0; }
+                                picked(i) => {
+                                    root.mic-device-idx = i;
+                                    root.open-picker = -1;
+                                }
+                            }
+
+                            VolumeSliderRow {
+                                label: "Input Volume";
+                                value <=> root.input-volume;
+                            }
+
+                            Rectangle { height: 1px; background: Palette.border-subtle; }
+
+                            DevicePickerRow {
+                                label: "Output Device";
+                                options: root.out-devices;
+                                selected-idx: root.out-device-idx;
+                                expanded: root.open-picker == 1;
+                                toggle => { root.open-picker = root.open-picker == 1 ? -1 : 1; }
+                                picked(i) => {
+                                    root.out-device-idx = i;
+                                    root.open-picker = -1;
+                                }
+                            }
+
+                            VolumeSliderRow {
+                                label: "Output Volume";
+                                value <=> root.output-volume;
+                            }
+
+                            Rectangle { height: 1px; background: Palette.border-subtle; }
+
+                            DevicePickerRow {
+                                label: "Camera";
+                                options: root.cam-devices;
+                                selected-idx: root.cam-device-idx;
+                                expanded: root.open-picker == 2;
+                                toggle => { root.open-picker = root.open-picker == 2 ? -1 : 2; }
+                                picked(i) => {
+                                    root.cam-device-idx = i;
+                                    root.open-picker = -1;
+                                }
+                            }
+
+                            Rectangle { height: 1px; background: Palette.border-subtle; }
+
+                            HorizontalLayout {
+                                height: self.preferred-height; spacing: 10px; cross-axis-alignment: CrossAxisAlignment.center;
+                                VerticalLayout {
+                                    horizontal-stretch: 1; height: self.preferred-height; alignment: LayoutAlignment.center; spacing: 2px;
+                                    Text { text: "Push-to-talk hotkey"; color: Palette.text-primary; font-size: 13px; font-weight: 600; }
+                                    Text {
+                                        text: root.hotkey-armed
+                                            ? "Enabled — hold " + root.ptt-key-label + " to talk in a voice channel."
+                                            : "Disabled — turn on to talk only while holding " + root.ptt-key-label + ".";
+                                        color: Palette.text-muted; font-size: 11px; wrap: word-wrap;
+                                    }
+                                }
+                                KbdChip { label: root.ptt-key-label; }
+                                ToggleSwitch { checked: root.hotkey-armed; toggled(a) => { root.arm-ptt(a); } }
+                            }
+
+                            Text {
+                                text: "Devices above are auto-detected from Windows (first item is your OS default). Live mic/speaker audio, camera video, and noise cancellation activate when built with the MSVC LiveKit media engine.";
+                                color: Palette.text-muted; font-size: 11px; wrap: word-wrap;
+                            }
+                        }
+                    }
+                }
+
+                // ---- Tab 2: About ----
+                if root.tab == 2 : VerticalLayout {
+                    height: self.preferred-height; alignment: LayoutAlignment.start; spacing: 16px;
+                    Text { text: "About BlakeVoiceX"; color: Palette.text-primary; font-size: 18px; font-weight: 700; }
+                    Rectangle {
+                        height: ab-c.preferred-height + 32px; border-radius: Metrics.radius-md;
+                        background: Palette.panel-bg; border-width: 1px; border-color: Palette.border-subtle;
+                        ab-c := VerticalLayout {
+                            x: 18px; y: 16px; width: parent.width - 36px; height: self.preferred-height;
+                            alignment: LayoutAlignment.start; spacing: 14px;
+                            HorizontalLayout {
+                                height: 22px; spacing: 8px; alignment: LayoutAlignment.start; cross-axis-alignment: CrossAxisAlignment.center;
+                                Text { text: "BlakeVoiceX Desktop"; color: Palette.text-primary; font-size: 14px; font-weight: 600; }
+                                KbdChip { label: "v" + root.app-version; }
+                            }
+                            Rectangle { height: 1px; background: Palette.border-subtle; }
+                            HorizontalLayout {
+                                height: self.preferred-height; spacing: 16px; cross-axis-alignment: CrossAxisAlignment.center;
+                                AboutSlint {}
+                                Text {
+                                    horizontal-stretch: 1;
+                                    text: "Native Windows chatroom & voice client built with Rust and Slint. No browser engine.";
+                                    color: Palette.text-muted; font-size: 12px; wrap: word-wrap;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
