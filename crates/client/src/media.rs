@@ -67,8 +67,7 @@ pub enum VideoSlot {
 #[derive(Clone)]
 pub struct MediaCallbacks {
     pub on_status: std::sync::Arc<dyn Fn(String) + Send + Sync>,
-    pub on_video_frame:
-        std::sync::Arc<dyn Fn(VideoSlot, String, u32, u32, Vec<u8>) + Send + Sync>,
+    pub on_video_frame: std::sync::Arc<dyn Fn(VideoSlot, String, u32, u32, Vec<u8>) + Send + Sync>,
     pub on_video_cleared: std::sync::Arc<dyn Fn(VideoSlot) + Send + Sync>,
 }
 
@@ -134,7 +133,9 @@ impl MediaController {
                         return;
                     }
                 };
-                rt.block_on(engine_loop(creds_rx, s_clone, n_clone, stop_clone, callbacks));
+                rt.block_on(engine_loop(
+                    creds_rx, s_clone, n_clone, stop_clone, callbacks,
+                ));
             });
 
         Self {
@@ -466,7 +467,9 @@ impl ActiveRoomSession {
                             std::thread::Builder::new()
                                 .name("bvx-scr-cap".to_owned())
                                 .spawn(move || {
-                                    run_screen_capture(target, max_w, max_h, fps, source, flag, status_cb);
+                                    run_screen_capture(
+                                        target, max_w, max_h, fps, source, flag, status_cb,
+                                    );
                                 })
                                 .ok();
                         }
@@ -607,7 +610,13 @@ impl ActiveRoomSession {
         }));
 
         // Silence unused import warnings if feature flags vary slightly across patches.
-        let _ = (I420Buffer::new, VideoFrame::new, VideoRotation::VideoRotation0, SystemTime::now(), UNIX_EPOCH);
+        let _ = (
+            I420Buffer::new,
+            VideoFrame::new,
+            VideoRotation::VideoRotation0,
+            SystemTime::now(),
+            UNIX_EPOCH,
+        );
 
         Ok(Self { room, stop, tasks })
     }
@@ -891,7 +900,10 @@ fn pick_input_device(host: &cpal::Host, desired: &str) -> Option<cpal::Device> {
     if !clean.is_empty() {
         if let Ok(devs) = host.input_devices() {
             for d in devs {
-                if d.name().map(|n| n.contains(clean) || clean.contains(&n)).unwrap_or(false) {
+                if d.name()
+                    .map(|n| n.contains(clean) || clean.contains(&n))
+                    .unwrap_or(false)
+                {
                     return Some(d);
                 }
             }
@@ -907,7 +919,10 @@ fn pick_output_device(host: &cpal::Host, desired: &str) -> Option<cpal::Device> 
     if !clean.is_empty() {
         if let Ok(devs) = host.output_devices() {
             for d in devs {
-                if d.name().map(|n| n.contains(clean) || clean.contains(&n)).unwrap_or(false) {
+                if d.name()
+                    .map(|n| n.contains(clean) || clean.contains(&n))
+                    .unwrap_or(false)
+                {
                     return Some(d);
                 }
             }
@@ -951,7 +966,8 @@ fn run_camera_capture(
                 if let Ok(rgb) = frame.decode_image::<RgbFormat>() {
                     let src_w = rgb.width();
                     let src_h = rgb.height();
-                    let (dst_w, dst_h, rgba) = rgb_to_rgba_scaled(rgb.as_raw(), src_w, src_h, 640, 360);
+                    let (dst_w, dst_h, rgba) =
+                        rgb_to_rgba_scaled(rgb.as_raw(), src_w, src_h, 640, 360);
                     let i420 = rgba_to_i420(&rgba, dst_w, dst_h);
                     let ts_us = SystemTime::now()
                         .duration_since(UNIX_EPOCH)
@@ -1074,7 +1090,13 @@ fn fit_even(src_w: u32, src_h: u32, max_w: u32, max_h: u32) -> (u32, u32) {
 }
 
 #[cfg(all(windows, feature = "livekit-media"))]
-fn rgba_to_rgba_scaled(src: &[u8], src_w: u32, src_h: u32, max_w: u32, max_h: u32) -> (u32, u32, Vec<u8>) {
+fn rgba_to_rgba_scaled(
+    src: &[u8],
+    src_w: u32,
+    src_h: u32,
+    max_w: u32,
+    max_h: u32,
+) -> (u32, u32, Vec<u8>) {
     let (dst_w, dst_h) = fit_even(src_w, src_h, max_w, max_h);
     let mut dst = vec![0u8; (dst_w * dst_h * 4) as usize];
     for y in 0..dst_h {
@@ -1092,7 +1114,13 @@ fn rgba_to_rgba_scaled(src: &[u8], src_w: u32, src_h: u32, max_w: u32, max_h: u3
 }
 
 #[cfg(all(windows, feature = "livekit-media"))]
-fn rgb_to_rgba_scaled(src: &[u8], src_w: u32, src_h: u32, max_w: u32, max_h: u32) -> (u32, u32, Vec<u8>) {
+fn rgb_to_rgba_scaled(
+    src: &[u8],
+    src_w: u32,
+    src_h: u32,
+    max_w: u32,
+    max_h: u32,
+) -> (u32, u32, Vec<u8>) {
     let (dst_w, dst_h) = fit_even(src_w, src_h, max_w, max_h);
     let mut dst = vec![255u8; (dst_w * dst_h * 4) as usize];
     for y in 0..dst_h {

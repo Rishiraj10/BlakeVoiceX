@@ -15,7 +15,8 @@ use blakevoicex_protocol::{
     MarkReadRequest, Member, Message, MessageId, MessagePage, ReactionRequest, ReadState, Role,
     RoleId, SessionRequest, SessionResponse, SetMemberRoleRequest, SetOverwriteRequest, SpaceId,
     SyncRequest, SyncResponse, UpdateRoleRequest, UsageReport, UsageSummary, UserId,
-    VoiceSelfState, VoiceTokenResponse, FILE_NAME_HEADER, PROTOCOL_VERSION, PROTOCOL_VERSION_HEADER,
+    VoiceSelfState, VoiceTokenResponse, FILE_NAME_HEADER, PROTOCOL_VERSION,
+    PROTOCOL_VERSION_HEADER,
 };
 use reqwest::Method;
 use serde::de::DeserializeOwned;
@@ -440,7 +441,8 @@ impl RestClient {
 
     /// `POST /v1/blocks`.
     pub async fn block_user(&self, request: &BlockUserRequest) -> Result<(), CoreError> {
-        self.json_ok(Method::POST, "/v1/blocks", Some(request)).await
+        self.json_ok(Method::POST, "/v1/blocks", Some(request))
+            .await
     }
 
     /// `DELETE /v1/blocks/{user_id}`.

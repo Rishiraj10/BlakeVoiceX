@@ -107,7 +107,10 @@ impl Shell {
                         let weak = weak_frame.clone();
                         let _ = slint::invoke_from_event_loop(move || {
                             if let Some(ui) = weak.upgrade() {
-                                let buf = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(&rgba, w, h);
+                                let buf =
+                                    slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+                                        &rgba, w, h,
+                                    );
                                 let img = slint::Image::from_rgba8(buf);
                                 match slot {
                                     crate::media::VideoSlot::RemoteStage => {
@@ -518,12 +521,7 @@ pub fn apply_state(ui: &AppWindow, state: &UiState, mode_label: &str) {
         ui.set_active_dm_user_id(uid_str.clone().into());
         ui.set_active_dm_initial(initials(&dm.name).into());
         ui.set_active_dm_color(color_from_hex(&dm_color_hex(&uid_str)));
-        ui.set_active_dm_presence(
-            dm.dm_presence
-                .map(presence_str)
-                .unwrap_or("offline")
-                .into(),
-        );
+        ui.set_active_dm_presence(dm.dm_presence.map(presence_str).unwrap_or("offline").into());
     } else {
         ui.set_active_dm_user_id("".into());
         ui.set_active_dm_initial("".into());
@@ -598,7 +596,12 @@ pub fn apply_state(ui: &AppWindow, state: &UiState, mode_label: &str) {
     // Keep tray menu in sync with voice state
     MAIN_TRAY.with(|slot| {
         if let Some(tray) = slot.borrow().as_ref() {
-            tray.set_voice_state(voice.connected, voice.muted, &voice_channel_name, mode_label);
+            tray.set_voice_state(
+                voice.connected,
+                voice.muted,
+                &voice_channel_name,
+                mode_label,
+            );
         }
     });
 
@@ -714,11 +717,7 @@ fn channel_items<'a>(channels: impl Iterator<Item = &'a ChannelView>) -> Vec<Cha
                 } else {
                     FALLBACK_COLOR
                 },
-                dm_presence: channel
-                    .dm_presence
-                    .map(presence_str)
-                    .unwrap_or("")
-                    .into(),
+                dm_presence: channel.dm_presence.map(presence_str).unwrap_or("").into(),
             }
         })
         .collect()
@@ -782,14 +781,8 @@ fn message_items(state: &UiState) -> Vec<MessageItem> {
                 can_edit: message.can_edit,
                 can_delete: message.can_delete,
                 has_attachment: first_att.is_some(),
-                attachment_id: first_att
-                    .map(|a| a.id.0.clone())
-                    .unwrap_or_default()
-                    .into(),
-                attachment_name: first_att
-                    .map(|a| a.name.clone())
-                    .unwrap_or_default()
-                    .into(),
+                attachment_id: first_att.map(|a| a.id.0.clone()).unwrap_or_default().into(),
+                attachment_name: first_att.map(|a| a.name.clone()).unwrap_or_default().into(),
                 attachment_size: first_att
                     .map(|a| a.size_label.clone())
                     .unwrap_or_default()
@@ -958,7 +951,9 @@ fn role_summary_items(state: &UiState) -> Vec<RoleSummaryItem> {
         } else {
             member.permissions
         };
-        if let Some(existing) = roles.iter_mut().find(|r| r.id.as_str() == member.role_id.as_str())
+        if let Some(existing) = roles
+            .iter_mut()
+            .find(|r| r.id.as_str() == member.role_id.as_str())
         {
             existing.member_count += 1;
             continue;
@@ -1147,11 +1142,7 @@ fn color_from_hex(hex: &str) -> slint::Color {
 // UI -> commands
 // ---------------------------------------------------------------------------------------------
 
-fn sync_media_from_ui(
-    ui: &AppWindow,
-    state: &UiState,
-    media: &crate::media::MediaController,
-) {
+fn sync_media_from_ui(ui: &AppWindow, state: &UiState, media: &crate::media::MediaController) {
     let mic_idx = ui.get_mic_device_idx().max(0) as usize;
     let out_idx = ui.get_out_device_idx().max(0) as usize;
     let cam_idx = ui.get_cam_device_idx().max(0) as usize;

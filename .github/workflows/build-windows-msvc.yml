@@ -23,6 +23,14 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           shared-key: windows-msvc-livekit
+          cache-on-failure: true
+
+      - name: Inspect resolved LiveKit crate versions
+        shell: pwsh
+        run: |
+          cargo tree -p blakevoicex-client --features livekit-media -i livekit --depth 1
+          cargo tree -p blakevoicex-client --features livekit-media -i livekit-api --depth 1
+          cargo tree -p blakevoicex-client --features livekit-media -i livekit-protocol --depth 1
 
       - name: Run protocol tests
         run: cargo test -p blakevoicex-protocol

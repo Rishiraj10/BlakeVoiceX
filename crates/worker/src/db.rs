@@ -948,11 +948,7 @@ impl Db {
     pub fn add_block(&self, user_id: &str, blocked_id: &str, now: i64) -> DbResult<()> {
         self.execute(
             "INSERT OR IGNORE INTO blocks(user_id, blocked_id, created_at) VALUES (?, ?, ?)",
-            vec![
-                Val::from(user_id),
-                Val::from(blocked_id),
-                Val::Integer(now),
-            ],
+            vec![Val::from(user_id), Val::from(blocked_id), Val::Integer(now)],
         )?;
         Ok(())
     }

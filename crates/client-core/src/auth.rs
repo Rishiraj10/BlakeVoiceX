@@ -579,8 +579,9 @@ impl FirebaseAuth {
         if !(200..300).contains(&status) {
             return Err(parse_firebase_error(status, &text));
         }
-        let parsed: IdentityResponse = serde_json::from_str(&text)
-            .map_err(|e| CoreError::Auth(format!("unexpected Firebase Google sign-in response: {e}")))?;
+        let parsed: IdentityResponse = serde_json::from_str(&text).map_err(|e| {
+            CoreError::Auth(format!("unexpected Firebase Google sign-in response: {e}"))
+        })?;
         self.finish_identity(parsed, None)
     }
 }
@@ -620,7 +621,9 @@ fn open_system_browser(url: &str) -> Result<(), CoreError> {
             .arg("url.dll,FileProtocolHandler")
             .arg(url)
             .spawn()
-            .map_err(|e| CoreError::Auth(format!("could not open browser for Google sign-in: {e}")))?;
+            .map_err(|e| {
+                CoreError::Auth(format!("could not open browser for Google sign-in: {e}"))
+            })?;
         Ok(())
     }
     #[cfg(not(target_os = "windows"))]

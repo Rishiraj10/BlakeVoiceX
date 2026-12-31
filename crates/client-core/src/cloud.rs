@@ -591,7 +591,11 @@ impl Core {
         });
     }
 
-    pub(crate) fn cloud_kick_member(&mut self, space_id: blakevoicex_protocol::SpaceId, user_id: blakevoicex_protocol::UserId) {
+    pub(crate) fn cloud_kick_member(
+        &mut self,
+        space_id: blakevoicex_protocol::SpaceId,
+        user_id: blakevoicex_protocol::UserId,
+    ) {
         let Some(rest) = self.rest.clone() else {
             return;
         };

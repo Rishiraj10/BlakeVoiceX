@@ -186,10 +186,7 @@ impl SingleInstance {
             Some(p) => format!("Local\\BlakeVoiceX.SingleInstance.{p}"),
             None => "Local\\BlakeVoiceX.SingleInstance".to_owned(),
         };
-        let name: Vec<u16> = raw_name
-            .encode_utf16()
-            .chain(std::iter::once(0))
-            .collect();
+        let name: Vec<u16> = raw_name.encode_utf16().chain(std::iter::once(0)).collect();
         let handle = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
         if handle.is_null() {
             // Could not create the mutex: do not block start-up.

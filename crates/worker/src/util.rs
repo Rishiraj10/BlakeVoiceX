@@ -14,8 +14,11 @@ pub fn now_secs() -> i64 {
 }
 
 pub(crate) fn crypto() -> Result<web_sys::Crypto, AppError> {
-    let value = js_sys::Reflect::get(&js_sys::global(), &wasm_bindgen::JsValue::from_str("crypto"))
-        .map_err(|_| AppError::internal("Web Crypto is unavailable"))?;
+    let value = js_sys::Reflect::get(
+        &js_sys::global(),
+        &wasm_bindgen::JsValue::from_str("crypto"),
+    )
+    .map_err(|_| AppError::internal("Web Crypto is unavailable"))?;
     value
         .dyn_into::<web_sys::Crypto>()
         .map_err(|_| AppError::internal("Web Crypto is unavailable"))

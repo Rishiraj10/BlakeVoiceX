@@ -234,10 +234,7 @@ impl Core {
                         self.publish();
                     }
                     Err(err) => {
-                        self.toast_error(format!(
-                            "Could not kick member: {}",
-                            err.user_message()
-                        ));
+                        self.toast_error(format!("Could not kick member: {}", err.user_message()));
                         self.publish();
                     }
                 }
@@ -270,10 +267,7 @@ impl Core {
                         self.publish();
                     }
                     Err(err) => {
-                        self.toast_error(format!(
-                            "Could not add friend: {}",
-                            err.user_message()
-                        ));
+                        self.toast_error(format!("Could not add friend: {}", err.user_message()));
                         self.publish();
                     }
                 }
@@ -319,10 +313,7 @@ impl Core {
                         self.publish();
                     }
                     Err(err) => {
-                        self.toast_error(format!(
-                            "Could not block user: {}",
-                            err.user_message()
-                        ));
+                        self.toast_error(format!("Could not block user: {}", err.user_message()));
                         self.publish();
                     }
                 }
@@ -343,10 +334,7 @@ impl Core {
                         self.publish();
                     }
                     Err(err) => {
-                        self.toast_error(format!(
-                            "Could not unblock user: {}",
-                            err.user_message()
-                        ));
+                        self.toast_error(format!("Could not unblock user: {}", err.user_message()));
                         self.publish();
                     }
                 }
@@ -1722,7 +1710,9 @@ impl Core {
                 Self::upsert_user_in(snapshot, entry.user.clone());
             }
             for p in &payload.presence {
-                self.state.friend_presence.insert(p.user_id.clone(), p.status);
+                self.state
+                    .friend_presence
+                    .insert(p.user_id.clone(), p.status);
                 if let Some(existing) = snapshot
                     .presence
                     .iter_mut()
@@ -1735,7 +1725,9 @@ impl Core {
             }
         } else {
             for p in &payload.presence {
-                self.state.friend_presence.insert(p.user_id.clone(), p.status);
+                self.state
+                    .friend_presence
+                    .insert(p.user_id.clone(), p.status);
             }
         }
         self.state.friends = payload.friends;
