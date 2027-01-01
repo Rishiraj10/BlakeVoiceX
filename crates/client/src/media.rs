@@ -937,7 +937,7 @@ fn run_camera_capture(
 
     let idx = CameraIndex::Index(cam_idx as u32);
     let requested =
-        RequestedFormat::<RgbFormat>::new(RequestedFormatType::AbsoluteHighestFrameRate);
+        RequestedFormat::new::<RgbFormat>(RequestedFormatType::AbsoluteHighestFrameRate);
     let mut camera = match Camera::new(idx, requested) {
         Ok(cam) => cam,
         Err(err) => {
@@ -966,6 +966,7 @@ fn run_camera_capture(
                     let vf = VideoFrame {
                         rotation: VideoRotation::VideoRotation0,
                         timestamp_us: ts_us,
+                        frame_metadata: Default::default(),
                         buffer: i420,
                     };
                     source.capture_frame(&vf);
@@ -1055,6 +1056,7 @@ fn run_screen_capture(
             let vf = VideoFrame {
                 rotation: VideoRotation::VideoRotation0,
                 timestamp_us: ts_us,
+                frame_metadata: Default::default(),
                 buffer: i420,
             };
             source.capture_frame(&vf);
@@ -1165,6 +1167,7 @@ fn i420_to_rgba_scaled(
     max_w: u32,
     max_h: u32,
 ) -> (u32, u32, Vec<u8>) {
+    use livekit::webrtc::prelude::VideoBuffer;
     let src_w = i420.width();
     let src_h = i420.height();
     let (dst_w, dst_h) = fit_even(src_w, src_h, max_w, max_h);
