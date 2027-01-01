@@ -25,89 +25,173 @@ jobs:
           shared-key: windows-msvc-livekit
           cache-on-failure: true
 
-      - name: Work around upstream livekit-api 0.5.6 vs livekit-protocol 0.7.13 mismatch
+      - name: Patch LiveKit crates from a single livekit/rust-sdks commit (runner only)
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          # Ensure Cargo.lock contains the livekit 0.7.x graph.
-          cargo tree -p blakevoicex-client --features livekit-media -i livekit --depth 1
-          cargo tree -p blakevoicex-client --features livekit-media -i livekit-api --depth 1
+          $repoUrl = "https://github.com/livekit/rust-sdks.git"
+          $sdksDir = Join-Path $env:RUNNER_TEMP "rust-sdks"
+          if (Test-Path $sdksDir) { Remove-Item -Recurse -Force $sdksDir }
 
-          $headers = @{ "User-Agent" = "BlakeVoiceX-CI (https://github.com/Rishiraj10/BlakeVoiceX)" }
-          $apiMeta = Invoke-RestMethod -Headers $headers "https://crates.io/api/v1/crates/livekit-api/0.5.6"
-          $apiDate = [datetime]$apiMeta.version.created_at
-          $protoMeta = Invoke-RestMethod -Headers $headers "https://crates.io/api/v1/crates/livekit-protocol/versions"
-          $targetProto = $protoMeta.versions |
-            Where-Object { -not $_.yanked -and $_.num -like "0.7.*" -and ([datetime]$_.created_at) -le $apiDate } |
-            Sort-Object { [datetime]$_.created_at } -Descending |
-            Select-Object -First 1
+          Write-Host "Fetching livekit/rust-sdks tags..."
+          $rawTags = git ls-remote --tags --refs $repoUrl
+          if ($LASTEXITCODE -ne 0) {
+            throw "Failed to list tags from $repoUrl"
+          }
 
-          $lock = Get-Content -Raw Cargo.lock
-          $mp = [regex]::Match($lock, 'name = "livekit-protocol"\s+version = "(0\.7\.\d+)"')
-          $md = [regex]::Match($lock, 'name = "livekit-datatrack"\s+version = "(0\.1\.\d+)"')
-
-          $pinned = $false
-          if ($mp.Success -and $targetProto -and $mp.Groups[1].Value -ne $targetProto.num) {
-            $curProto = $mp.Groups[1].Value
-            $protoTargetNum = $targetProto.num
-            if ($md.Success) {
-              $curData = $md.Groups[1].Value
-              $dataVers = (Invoke-RestMethod -Headers $headers "https://crates.io/api/v1/crates/livekit-datatrack/versions").versions |
-                Where-Object { -not $_.yanked -and $_.num -like "0.1.*" -and ([datetime]$_.created_at) -le $apiDate } |
-                Sort-Object { [datetime]$_.created_at } -Descending
-              foreach ($dv in $dataVers) {
-                $deps = (Invoke-RestMethod -Headers $headers "https://crates.io/api/v1/crates/livekit-datatrack/$($dv.num)/dependencies").dependencies
-                $pdep = $deps | Where-Object { $_.crate_id -eq "livekit-protocol" } | Select-Object -First 1
-                Write-Host "livekit-datatrack $($dv.num) requires livekit-protocol $($pdep.req)"
-                if ($pdep -and $pdep.req -notmatch '0\.7\.1[1-9]') {
-                  Write-Host "Trying pin: livekit-datatrack@$curData -> $($dv.num), livekit-protocol@$curProto -> $protoTargetNum"
-                  cargo update -p "livekit-datatrack@$curData" --precise $dv.num
-                  if ($LASTEXITCODE -eq 0) {
-                    cargo update -p "livekit-protocol@$curProto" --precise $protoTargetNum
-                    if ($LASTEXITCODE -eq 0) {
-                      $pinned = $true
-                      break
-                    }
-                  }
+          $candidates = @()
+          foreach ($line in $rawTags) {
+            if ($line -match 'refs/tags/(.+)$') {
+              $tag = $Matches[1]
+              if ($tag -match '(^|[/@-])livekit[@/-]v?(0\.7\.(\d+))$') {
+                $patchNum = [int]$Matches[3]
+                if ($patchNum -ge 36) {
+                  $candidates += [PSCustomObject]@{ Tag = $tag; Priority = 2; Patch = $patchNum }
+                }
+              } elseif ($tag -match '^v?(0\.7\.(\d+))$' -or $tag -match 'rust-sdks[@/-]v?(0\.7\.(\d+))$') {
+                $patchNum = [int]$Matches[2]
+                if ($patchNum -ge 36) {
+                  $candidates += [PSCustomObject]@{ Tag = $tag; Priority = 1; Patch = $patchNum }
                 }
               }
             }
           }
 
-          if (-not $pinned) {
-            Write-Host "Clean version pin unavailable; patching livekit-api 0.5.6 ConnectWhatsAppCallRequest::wait_until_answered on runner only."
-            $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
-            $srcDir = Get-ChildItem -Path (Join-Path $cargoHome "registry\src") -Recurse -Directory -Filter "livekit-api-0.5.6" | Select-Object -First 1
-            if (-not $srcDir) {
-              cargo fetch --target x86_64-pc-windows-msvc
-              $srcDir = Get-ChildItem -Path (Join-Path $cargoHome "registry\src") -Recurse -Directory -Filter "livekit-api-0.5.6" | Select-Object -First 1
+          $candidates = $candidates | Sort-Object Priority, Patch -Descending
+          Write-Host "Top matching 0.7.x tags:"
+          $candidates | Select-Object -First 10 | ForEach-Object { Write-Host "  $($_.Tag) (patch $($_.Patch))" }
+
+          $checkedOut = $false
+          if ($candidates.Count -gt 0) {
+            $chosen = $candidates[0].Tag
+            Write-Host "Cloning tag $chosen..."
+            git clone --depth 1 --branch $chosen $repoUrl $sdksDir
+            if ($LASTEXITCODE -eq 0) {
+              $checkedOut = $true
             }
-            if (-not $srcDir) {
-              throw "Could not locate livekit-api-0.5.6 in cargo registry cache."
+          }
+
+          function Get-PackageVersion {
+            param([string]$CargoTomlPath, [string]$WorkspaceVersion)
+            $text = Get-Content -Raw $CargoTomlPath
+            if ($text -match '(?ms)^\[package\].*?^version\.workspace\s*=\s*true') {
+              return $WorkspaceVersion
             }
-            $dstDir = Join-Path $env:RUNNER_TEMP "livekit-api-0.5.6"
-            if (Test-Path $dstDir) { Remove-Item -Recurse -Force $dstDir }
-            Copy-Item -Recurse $srcDir.FullName $dstDir
-            $connFile = Join-Path $dstDir "src\services\connector.rs"
-            $content = Get-Content -Raw $connFile
-            $protoDir = Get-ChildItem -Path (Join-Path $cargoHome "registry\src") -Recurse -Directory -Filter "livekit-protocol-0.7.*" | Sort-Object Name -Descending | Select-Object -First 1
-            $fieldVal = "false"
-            if ($protoDir) {
-              $hit = Get-ChildItem -Path $protoDir.FullName -Recurse -File -Filter "*.rs" |
-                Select-String -Pattern 'pub wait_until_answered:\s*Option<' -Quiet |
-                Select-Object -First 1
-              if ($hit) { $fieldVal = "None" }
+            if ($text -match '(?ms)^\[package\].*?^version\s*=\s*"([^"]+)"') {
+              return $Matches[1]
             }
-            Write-Host "Using wait_until_answered: $fieldVal"
-            $updated = $content -replace '(proto::ConnectWhatsAppCallRequest\s*\{)', "`$1`n                wait_until_answered: $fieldVal,"
-            if ($updated -eq $content) {
-              throw "Pattern proto::ConnectWhatsAppCallRequest { not found in connector.rs"
+            return ""
+          }
+
+          $rootVersion = ""
+          if ($checkedOut) {
+            $rootToml = Get-Content -Raw (Join-Path $sdksDir "Cargo.toml")
+            if ($rootToml -match '(?ms)^\[workspace\.package\].*?^version\s*=\s*"([^"]+)"') {
+              $rootVersion = $Matches[1]
             }
-            Set-Content -Path $connFile -Value $updated -NoNewline
-            $dstSlash = $dstDir -replace '\\', '/'
-            New-Item -ItemType Directory -Force -Path ".cargo" | Out-Null
-            Add-Content -Path ".cargo\config.toml" -Value "`n[patch.crates-io]`nlivekit-api = { path = `"$dstSlash`" }`n"
-            Write-Host "Patched livekit-api 0.5.6 at $dstDir"
+            $lkVer = Get-PackageVersion (Join-Path $sdksDir "livekit\Cargo.toml") $rootVersion
+            Write-Host "Checked out livekit version: $lkVer"
+            if ($lkVer -notmatch '^0\.7\.(\d+)$' -or [int]$Matches[1] -lt 36) {
+              Write-Host "Tag livekit version '$lkVer' does not satisfy ^0.7.36; falling back to commit scan."
+              Remove-Item -Recurse -Force $sdksDir
+              $checkedOut = $false
+            }
+          }
+
+          if (-not $checkedOut) {
+            Write-Host "Scanning rust-sdks commit history for newest livekit 0.7.x (>= 0.7.36)..."
+            git clone --filter=blob:none --no-checkout $repoUrl $sdksDir
+            if ($LASTEXITCODE -ne 0) {
+              throw "Failed to clone $repoUrl"
+            }
+            Push-Location $sdksDir
+            try {
+              $shas = git log --format=%H -n 120 -- livekit/Cargo.toml
+              $targetSha = ""
+              foreach ($sha in $shas) {
+                $lkToml = (git show "${sha}:livekit/Cargo.toml" 2>$null) -join "`n"
+                $ver = ""
+                if ($lkToml -match '(?ms)^\[package\].*?^version\.workspace\s*=\s*true') {
+                  $rToml = (git show "${sha}:Cargo.toml" 2>$null) -join "`n"
+                  if ($rToml -match '(?ms)^\[workspace\.package\].*?^version\s*=\s*"([^"]+)"') {
+                    $ver = $Matches[1]
+                  }
+                } elseif ($lkToml -match '(?ms)^\[package\].*?^version\s*=\s*"([^"]+)"') {
+                  $ver = $Matches[1]
+                }
+                if ($ver -match '^0\.7\.(\d+)$' -and [int]$Matches[1] -ge 36) {
+                  $targetSha = $sha
+                  Write-Host "Found compatible commit $sha (livekit $ver)"
+                  break
+                }
+              }
+              if (-not $targetSha) {
+                throw "Could not find a livekit/rust-sdks commit matching livekit ^0.7.36"
+              }
+              git checkout --detach $targetSha
+              if ($LASTEXITCODE -ne 0) {
+                throw "Failed to checkout $targetSha"
+              }
+            } finally {
+              Pop-Location
+            }
+          }
+
+          Write-Host "=== livekit/Cargo.toml [features] ==="
+          $lkTomlFull = Get-Content -Raw (Join-Path $sdksDir "livekit\Cargo.toml")
+          if ($lkTomlFull -match '(?ms)(\[features\].*?)(?=\r?\n\[|\z)') {
+            Write-Host $Matches[1]
+          } else {
+            Write-Host "(No [features] table found)"
+          }
+
+          # Collect all LiveKit/WebRTC library crates in this single commit (excluding FFI/bindings/examples).
+          $patchEntries = [System.Collections.Generic.SortedDictionary[string, string]]::new()
+          $tomlFiles = Get-ChildItem -Path $sdksDir -Filter "Cargo.toml" -Recurse -Depth 3
+          foreach ($tf in $tomlFiles) {
+            $full = $tf.FullName
+            if ($full -match '\\(examples|tests|benches|target|livekit-ffi|livekit-uniffi|livekit-python|livekit-node|livekit-napi|livekit-pyo3|pyo3|napi)(\\|$)') {
+              continue
+            }
+            $content = Get-Content -Raw $full
+            if ($content -match '(?ms)^\[package\].*?^name\s*=\s*"([^"]+)"') {
+              $pkgName = $Matches[1]
+              $isTarget = (
+                $pkgName -eq "livekit" -or
+                $pkgName -eq "libwebrtc" -or
+                $pkgName -eq "webrtc-sys" -or
+                $pkgName -eq "webrtc-sys-build" -or
+                $pkgName -eq "yuv-sys" -or
+                $pkgName -eq "soxr-sys" -or
+                ($pkgName -match '^livekit-[a-z0-9-]+$' -and $pkgName -notmatch 'ffi|uniffi|python|node|napi|pyo3|example|test|bench')
+              )
+              if ($isTarget -and -not $patchEntries.ContainsKey($pkgName)) {
+                $pkgDir = (Split-Path -Parent $full) -replace '\\', '/'
+                $patchEntries[$pkgName] = $pkgDir
+              }
+            }
+          }
+
+          if (-not $patchEntries.ContainsKey("livekit")) {
+            throw "Did not find the 'livekit' crate inside $sdksDir"
+          }
+
+          $configLines = @("[patch.crates-io]")
+          foreach ($kv in $patchEntries.GetEnumerator()) {
+            $configLines += "$($kv.Key) = { path = `"$($kv.Value)`" }"
+          }
+          $configText = ($configLines -join "`n") + "`n"
+
+          New-Item -ItemType Directory -Force -Path ".cargo" | Out-Null
+          Set-Content -Path ".cargo\config.toml" -Value $configText -NoNewline
+          Write-Host "=== Generated .cargo/config.toml ==="
+          Write-Host $configText
+
+          # Drop any stale Cargo.lock resolution for livekit crates so Cargo resolves cleanly against rust-sdks.
+          Write-Host "Resolving dependency graph against patched rust-sdks..."
+          cargo tree -p blakevoicex-client --features livekit-media -i livekit --depth 1
+          if ($LASTEXITCODE -ne 0) {
+            throw "cargo tree failed after patching rust-sdks"
           }
 
       - name: Run protocol tests

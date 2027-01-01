@@ -241,7 +241,6 @@ impl ActiveRoomSession {
         use livekit::webrtc::audio_source::native::NativeAudioSource;
         use livekit::webrtc::audio_source::{AudioSourceOptions, RtcAudioSource};
         use livekit::webrtc::audio_stream::native::NativeAudioStream;
-        use livekit::webrtc::video_frame::{I420Buffer, VideoFrame, VideoRotation};
         use livekit::webrtc::video_source::native::NativeVideoSource;
         use livekit::webrtc::video_source::{RtcVideoSource, VideoResolution};
         use livekit::webrtc::video_stream::native::NativeVideoStream;
@@ -249,7 +248,7 @@ impl ActiveRoomSession {
         use std::collections::{HashMap, VecDeque};
         use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::{Arc, Mutex};
-        use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+        use std::time::{Duration, Instant};
 
         let mut options = RoomOptions::default();
         options.auto_subscribe = true;
@@ -608,15 +607,6 @@ impl ActiveRoomSession {
                 }
             }
         }));
-
-        // Silence unused import warnings if feature flags vary slightly across patches.
-        let _ = (
-            I420Buffer::new,
-            VideoFrame::new,
-            VideoRotation::VideoRotation0,
-            SystemTime::now(),
-            UNIX_EPOCH,
-        );
 
         Ok(Self { room, stop, tasks })
     }
