@@ -176,7 +176,18 @@ jobs:
             throw "Did not find the 'livekit' crate inside $sdksDir"
           }
 
-          $configLines = @("[patch.crates-io]")
+          $webrtcBuild = Join-Path $sdksDir "webrtc-sys\build.rs"
+          if (Test-Path $webrtcBuild) {
+            Write-Host "=== webrtc-sys/build.rs CRT lines ==="
+            Select-String -Path $webrtcBuild -Pattern 'static_crt|crt-static|RuntimeLibrary|/M[TD]' | ForEach-Object { Write-Host $_.Line }
+          }
+
+          $configLines = @(
+            "[target.x86_64-pc-windows-msvc]",
+            'rustflags = ["-C", "target-feature=+crt-static"]',
+            "",
+            "[patch.crates-io]"
+          )
           foreach ($kv in $patchEntries.GetEnumerator()) {
             $configLines += "$($kv.Key) = { path = `"$($kv.Value)`" }"
           }
@@ -201,14 +212,14 @@ jobs:
         env:
           CARGO_PROFILE_RELEASE_LTO: thin
           CARGO_INCREMENTAL: "0"
-        run: cargo build -p blakevoicex-client --release --features livekit-media
+        run: cargo build -p blakevoicex-client --release --target x86_64-pc-windows-msvc --features livekit-media
 
       - name: Package two isolated test executables
         shell: pwsh
         run: |
           New-Item -ItemType Directory -Force -Path dist | Out-Null
-          Copy-Item target\release\blakevoicex.exe dist\blakevoicex-account1.exe
-          Copy-Item target\release\blakevoicex.exe dist\blakevoicex-account2.exe
+          Copy-Item target\x86_64-pc-windows-msvc\release\blakevoicex.exe dist\blakevoicex-account1.exe
+          Copy-Item target\x86_64-pc-windows-msvc\release\blakevoicex.exe dist\blakevoicex-account2.exe
           @"
           BlakeVoiceX Windows MSVC (Real LiveKit Media Engine)
           =====================================================
