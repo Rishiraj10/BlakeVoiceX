@@ -12,6 +12,7 @@ import {
     TextField,
     ToggleSwitch,
     KbdChip,
+    MicLevelMeter,
 } from "widgets.slint";
 
 component NavItem inherits Rectangle {
@@ -188,6 +189,9 @@ export component SettingsView inherits Rectangle {
     in-out property <int> cam-device-idx: 0;
     in-out property <int> input-volume: 100;
     in-out property <int> output-volume: 50;
+    in property <int> mic-level: 0;
+    in-out property <bool> mic-testing: false;
+    in-out property <string> input-profile: "isolation"; // "isolation" | "studio" | "custom"
     private property <int> open-picker: -1; // 0=mic, 1=output, 2=camera
     private property <bool> email-revealed: false;
     private property <string> app-display-name: "";
@@ -199,6 +203,8 @@ export component SettingsView inherits Rectangle {
     callback set-presence(string);
     callback arm-ptt(bool);
     callback refresh-devices();
+    callback set-mic-test(bool);
+    callback set-input-profile(string);
     callback demo-set-backup(bool);
     callback demo-simulate-incoming();
 
@@ -228,7 +234,16 @@ export component SettingsView inherits Rectangle {
                             Icon { name: "close"; size: 13px; tint: Palette.text-secondary; }
                             Text { text: "Esc"; color: Palette.text-secondary; font-size: 11px; vertical-alignment: center; }
                         }
-                        eta := TouchArea { mouse-cursor: pointer; clicked => { root.close(); } }
+                        eta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => {
+                                if (root.mic-testing) {
+                                    root.mic-testing = false;
+                                    root.set-mic-test(false);
+                                }
+                                root.close();
+                            }
+                        }
                     }
                 }
 
@@ -453,6 +468,90 @@ export component SettingsView inherits Rectangle {
                             VolumeSliderRow {
                                 label: "Input Volume";
                                 value <=> root.input-volume;
+                            }
+
+                            // Real-time Mic Test with animated VU level bar
+                            VerticalLayout {
+                                height: self.preferred-height;
+                                alignment: LayoutAlignment.start;
+                                spacing: 8px;
+                                HorizontalLayout {
+                                    height: Metrics.control-h;
+                                    spacing: 12px;
+                                    cross-axis-alignment: CrossAxisAlignment.center;
+                                    if !root.mic-testing : PrimaryButton {
+                                        horizontal-stretch: 0;
+                                        label: "Mic Test";
+                                        leading-icon: "mic";
+                                        clicked => {
+                                            root.mic-testing = true;
+                                            root.set-mic-test(true);
+                                        }
+                                    }
+                                    if root.mic-testing : DestructiveButton {
+                                        horizontal-stretch: 0;
+                                        label: "Stop Testing";
+                                        leading-icon: "mic_off";
+                                        clicked => {
+                                            root.mic-testing = false;
+                                            root.set-mic-test(false);
+                                        }
+                                    }
+                                    MicLevelMeter {
+                                        horizontal-stretch: 1;
+                                        level: root.mic-level;
+                                    }
+                                }
+                                Text {
+                                    text: root.mic-testing
+                                        ? "Listening to your selected microphone in real time — speak to check the bar."
+                                        : "Test your microphone level before joining a voice channel.";
+                                    color: Palette.text-muted;
+                                    font-size: 11px;
+                                    wrap: word-wrap;
+                                }
+                            }
+
+                            Rectangle { height: 1px; background: Palette.border-subtle; }
+
+                            // Input Profile radio cards
+                            VerticalLayout {
+                                height: self.preferred-height;
+                                alignment: LayoutAlignment.start;
+                                spacing: 8px;
+                                Text { text: "Input Profile"; color: Palette.text-primary; font-size: 13px; font-weight: 600; }
+                                for prof in [
+                                    { id: "isolation", title: "Voice Isolation", desc: "Reduces background noise and echo for clear voice." },
+                                    { id: "studio", title: "Studio", desc: "Raw open mic with minimal processing." },
+                                    { id: "custom", title: "Custom", desc: "Control noise cancellation directly in voice chat." },
+                                ] : Rectangle {
+                                    height: 52px;
+                                    border-radius: Metrics.radius-sm;
+                                    background: root.input-profile == prof.id ? Palette.surface-active : (pfta.has-hover ? Palette.surface : Palette.app-bg);
+                                    border-width: 1px;
+                                    border-color: root.input-profile == prof.id ? Palette.accent : Palette.border-subtle;
+                                    HorizontalLayout {
+                                        x: 12px; width: parent.width - 24px; height: parent.height; spacing: 10px; cross-axis-alignment: CrossAxisAlignment.center;
+                                        Rectangle {
+                                            width: 16px; height: 16px; border-radius: 8px;
+                                            border-width: 1.5px;
+                                            border-color: root.input-profile == prof.id ? Palette.accent : Palette.text-muted;
+                                            if root.input-profile == prof.id : Rectangle { x: 4px; y: 4px; width: 8px; height: 8px; border-radius: 4px; background: Palette.accent; }
+                                        }
+                                        VerticalLayout {
+                                            horizontal-stretch: 1; height: self.preferred-height; alignment: LayoutAlignment.center; spacing: 1px;
+                                            Text { text: prof.title; color: Palette.text-primary; font-size: 13px; font-weight: 600; }
+                                            Text { text: prof.desc; color: Palette.text-muted; font-size: 11px; overflow: elide; }
+                                        }
+                                    }
+                                    pfta := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => {
+                                            root.input-profile = prof.id;
+                                            root.set-input-profile(prof.id);
+                                        }
+                                    }
+                                }
                             }
 
                             Rectangle { height: 1px; background: Palette.border-subtle; }

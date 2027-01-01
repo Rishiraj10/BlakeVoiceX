@@ -67,6 +67,7 @@ pub enum VideoSlot {
 #[derive(Clone)]
 pub struct MediaCallbacks {
     pub on_status: std::sync::Arc<dyn Fn(String) + Send + Sync>,
+    pub on_mic_level: std::sync::Arc<dyn Fn(u8) + Send + Sync>,
     pub on_video_frame: std::sync::Arc<dyn Fn(VideoSlot, String, u32, u32, Vec<u8>) + Send + Sync>,
     pub on_video_cleared: std::sync::Arc<dyn Fn(VideoSlot) + Send + Sync>,
 }
@@ -88,6 +89,8 @@ impl MediaController {
     }
 
     pub fn update_settings(&self, _mutate: impl FnOnce(&mut MediaSettings)) {}
+
+    pub fn set_mic_test(&self, _active: bool, _mic_device_name: String) {}
 }
 
 // =============================================================================================
@@ -99,6 +102,8 @@ pub struct MediaController {
     settings: std::sync::Arc<std::sync::Mutex<MediaSettings>>,
     settings_notify: std::sync::Arc<tokio::sync::Notify>,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    test_stop: std::sync::Mutex<Option<std::sync::Arc<std::sync::atomic::AtomicBool>>>,
+    callbacks: MediaCallbacks,
 }
 
 #[cfg(all(windows, feature = "livekit-media"))]
@@ -117,6 +122,7 @@ impl MediaController {
         let s_clone = Arc::clone(&settings);
         let n_clone = Arc::clone(&settings_notify);
         let stop_clone = Arc::clone(&stop);
+        let cb_clone = callbacks.clone();
 
         let _ = std::thread::Builder::new()
             .name("bvx-livekit".to_owned())
@@ -129,12 +135,12 @@ impl MediaController {
                 {
                     Ok(rt) => rt,
                     Err(err) => {
-                        (callbacks.on_status)(format!("Could not start LiveKit runtime: {err}"));
+                        (cb_clone.on_status)(format!("Could not start LiveKit runtime: {err}"));
                         return;
                     }
                 };
                 rt.block_on(engine_loop(
-                    creds_rx, s_clone, n_clone, stop_clone, callbacks,
+                    creds_rx, s_clone, n_clone, stop_clone, cb_clone,
                 ));
             });
 
@@ -142,6 +148,8 @@ impl MediaController {
             settings,
             settings_notify,
             stop,
+            test_stop: Mutex::new(None),
+            callbacks,
         }
     }
 
@@ -151,12 +159,42 @@ impl MediaController {
         }
         self.settings_notify.notify_waiters();
     }
+
+    pub fn set_mic_test(&self, active: bool, mic_device_name: String) {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::Arc;
+
+        if let Ok(mut slot) = self.test_stop.lock() {
+            if let Some(prev) = slot.take() {
+                prev.store(true, Ordering::Relaxed);
+            }
+            if !active {
+                (self.callbacks.on_mic_level)(0);
+                return;
+            }
+            let flag = Arc::new(AtomicBool::new(false));
+            *slot = Some(Arc::clone(&flag));
+            let settings = Arc::clone(&self.settings);
+            let on_level = Arc::clone(&self.callbacks.on_mic_level);
+            let on_status = Arc::clone(&self.callbacks.on_status);
+            let _ = std::thread::Builder::new()
+                .name("bvx-mic-test".to_owned())
+                .spawn(move || {
+                    run_mic_test_capture(mic_device_name, flag, settings, on_level, on_status);
+                });
+        }
+    }
 }
 
 #[cfg(all(windows, feature = "livekit-media"))]
 impl Drop for MediaController {
     fn drop(&mut self) {
         self.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        if let Ok(mut slot) = self.test_stop.lock() {
+            if let Some(prev) = slot.take() {
+                prev.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
         self.settings_notify.notify_waiters();
     }
 }
@@ -298,10 +336,11 @@ impl ActiveRoomSession {
         let mic_stop = Arc::clone(&stop);
         let mic_settings = Arc::clone(&settings);
         let mic_status = Arc::clone(&callbacks.on_status);
+        let mic_level_cb = Arc::clone(&callbacks.on_mic_level);
         std::thread::Builder::new()
             .name("bvx-mic-cap".to_owned())
             .spawn(move || {
-                run_mic_capture(mic_tx, mic_stop, mic_settings, mic_status);
+                run_mic_capture(mic_tx, mic_stop, mic_settings, mic_status, mic_level_cb);
             })
             .ok();
 
@@ -626,6 +665,7 @@ fn run_mic_capture(
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     settings: std::sync::Arc<std::sync::Mutex<MediaSettings>>,
     on_status: std::sync::Arc<dyn Fn(String) + Send + Sync>,
+    on_mic_level: std::sync::Arc<dyn Fn(u8) + Send + Sync>,
 ) {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     use cpal::SampleFormat;
@@ -640,12 +680,14 @@ fn run_mic_capture(
     let device = pick_input_device(&host, &desired);
     let Some(device) = device else {
         on_status("No microphone device found.".to_owned());
+        on_mic_level(0);
         return;
     };
     let supported = match device.default_input_config() {
         Ok(cfg) => cfg,
         Err(err) => {
             on_status(format!("Microphone config error: {err}"));
+            on_mic_level(0);
             return;
         }
     };
@@ -656,7 +698,10 @@ fn run_mic_capture(
 
     let mut phase: f32 = 0.0;
     let mut chunk: Vec<i16> = Vec::with_capacity(480);
+    let mut level_acc: f64 = 0.0;
+    let mut level_count: u32 = 0;
     let step = in_rate / 48_000.0;
+    let level_cb = std::sync::Arc::clone(&on_mic_level);
 
     let mut push_mono = move |mono: &[f32]| {
         let cur = settings.lock().map(|g| g.clone()).unwrap_or_default();
@@ -664,12 +709,25 @@ fn run_mic_capture(
         let gain = (cur.input_volume as f32 / 100.0).clamp(0.0, 1.5);
         while (phase as usize) < mono.len() {
             let idx = phase as usize;
-            let sample = if muted {
-                0
+            let f_sample = if muted {
+                0.0
             } else {
-                let s = (mono[idx] * gain).clamp(-1.0, 1.0);
-                (s * i16::MAX as f32) as i16
+                (mono[idx] * gain).clamp(-1.0, 1.0)
             };
+            level_acc += f64::from(f_sample * f_sample);
+            level_count += 1;
+            if level_count >= 2_880 {
+                let rms = (level_acc / f64::from(level_count)).sqrt() as f32;
+                let meter = if muted {
+                    0
+                } else {
+                    (rms * 280.0).clamp(0.0, 100.0) as u8
+                };
+                level_cb(meter);
+                level_acc = 0.0;
+                level_count = 0;
+            }
+            let sample = (f_sample * i16::MAX as f32) as i16;
             chunk.push(sample);
             if chunk.len() == 480 {
                 let out = std::mem::replace(&mut chunk, Vec::with_capacity(480));
@@ -759,6 +817,144 @@ fn run_mic_capture(
     while !stop.load(Ordering::Relaxed) {
         std::thread::sleep(Duration::from_millis(100));
     }
+    on_mic_level(0);
+}
+
+#[cfg(all(windows, feature = "livekit-media"))]
+fn run_mic_test_capture(
+    desired: String,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    settings: std::sync::Arc<std::sync::Mutex<MediaSettings>>,
+    on_mic_level: std::sync::Arc<dyn Fn(u8) + Send + Sync>,
+    on_status: std::sync::Arc<dyn Fn(String) + Send + Sync>,
+) {
+    use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+    use cpal::SampleFormat;
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+
+    let host = cpal::default_host();
+    let Some(device) = pick_input_device(&host, &desired) else {
+        on_status("No microphone device found.".to_owned());
+        on_mic_level(0);
+        return;
+    };
+    let supported = match device.default_input_config() {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            on_status(format!("Microphone config error: {err}"));
+            on_mic_level(0);
+            return;
+        }
+    };
+    let in_rate = supported.sample_rate().0 as usize;
+    let in_ch = supported.channels() as usize;
+    let fmt = supported.sample_format();
+    let stream_cfg: cpal::StreamConfig = supported.into();
+    let window_samples = (in_rate / 16).max(256) as u32;
+
+    let mut level_acc: f64 = 0.0;
+    let mut level_count: u32 = 0;
+    let level_cb = std::sync::Arc::clone(&on_mic_level);
+    let mut feed = move |mono: &[f32]| {
+        let gain = settings
+            .lock()
+            .map(|g| (g.input_volume as f32 / 100.0).clamp(0.0, 1.5))
+            .unwrap_or(1.0);
+        for &raw in mono {
+            let s = (raw * gain).clamp(-1.0, 1.0);
+            level_acc += f64::from(s * s);
+            level_count += 1;
+            if level_count >= window_samples {
+                let rms = (level_acc / f64::from(level_count)).sqrt() as f32;
+                let meter = (rms * 280.0).clamp(0.0, 100.0) as u8;
+                level_cb(meter);
+                level_acc = 0.0;
+                level_count = 0;
+            }
+        }
+    };
+
+    let err_status = std::sync::Arc::clone(&on_status);
+    let err_fn = move |err| {
+        tracing::warn!(error = %err, "mic test stream error");
+        err_status(format!("Mic test error: {err}"));
+    };
+
+    let stream = match fmt {
+        SampleFormat::F32 => device.build_input_stream(
+            &stream_cfg,
+            move |data: &[f32], _| {
+                let ch = in_ch.max(1);
+                let frames = data.len() / ch;
+                let mut mono = Vec::with_capacity(frames);
+                for f in 0..frames {
+                    let mut sum = 0.0f32;
+                    for c in 0..ch {
+                        sum += data[f * ch + c];
+                    }
+                    mono.push(sum / ch as f32);
+                }
+                feed(&mono);
+            },
+            err_fn,
+            None,
+        ),
+        SampleFormat::I16 => device.build_input_stream(
+            &stream_cfg,
+            move |data: &[i16], _| {
+                let ch = in_ch.max(1);
+                let frames = data.len() / ch;
+                let mut mono = Vec::with_capacity(frames);
+                for f in 0..frames {
+                    let mut sum = 0.0f32;
+                    for c in 0..ch {
+                        sum += data[f * ch + c] as f32 / i16::MAX as f32;
+                    }
+                    mono.push(sum / ch as f32);
+                }
+                feed(&mono);
+            },
+            err_fn,
+            None,
+        ),
+        SampleFormat::U16 => device.build_input_stream(
+            &stream_cfg,
+            move |data: &[u16], _| {
+                let ch = in_ch.max(1);
+                let frames = data.len() / ch;
+                let mut mono = Vec::with_capacity(frames);
+                for f in 0..frames {
+                    let mut sum = 0.0f32;
+                    for c in 0..ch {
+                        sum += (data[f * ch + c] as f32 / 32768.0) - 1.0;
+                    }
+                    mono.push(sum / ch as f32);
+                }
+                feed(&mono);
+            },
+            err_fn,
+            None,
+        ),
+        _ => {
+            on_mic_level(0);
+            return;
+        }
+    };
+
+    let Ok(stream) = stream else {
+        on_mic_level(0);
+        return;
+    };
+    if stream.play().is_err() {
+        on_mic_level(0);
+        return;
+    }
+
+    while !stop.load(Ordering::Relaxed) {
+        std::thread::sleep(Duration::from_millis(80));
+    }
+    on_mic_level(0);
 }
 
 #[cfg(all(windows, feature = "livekit-media"))]
@@ -881,6 +1077,144 @@ fn run_speaker_output(
     while !stop.load(Ordering::Relaxed) {
         std::thread::sleep(Duration::from_millis(100));
     }
+    on_mic_level(0);
+}
+
+#[cfg(all(windows, feature = "livekit-media"))]
+fn run_mic_test_capture(
+    desired: String,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    settings: std::sync::Arc<std::sync::Mutex<MediaSettings>>,
+    on_mic_level: std::sync::Arc<dyn Fn(u8) + Send + Sync>,
+    on_status: std::sync::Arc<dyn Fn(String) + Send + Sync>,
+) {
+    use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+    use cpal::SampleFormat;
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+
+    let host = cpal::default_host();
+    let Some(device) = pick_input_device(&host, &desired) else {
+        on_status("No microphone device found.".to_owned());
+        on_mic_level(0);
+        return;
+    };
+    let supported = match device.default_input_config() {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            on_status(format!("Microphone config error: {err}"));
+            on_mic_level(0);
+            return;
+        }
+    };
+    let in_rate = supported.sample_rate().0 as usize;
+    let in_ch = supported.channels() as usize;
+    let fmt = supported.sample_format();
+    let stream_cfg: cpal::StreamConfig = supported.into();
+    let window_samples = (in_rate / 16).max(256) as u32;
+
+    let mut level_acc: f64 = 0.0;
+    let mut level_count: u32 = 0;
+    let level_cb = std::sync::Arc::clone(&on_mic_level);
+    let mut feed = move |mono: &[f32]| {
+        let gain = settings
+            .lock()
+            .map(|g| (g.input_volume as f32 / 100.0).clamp(0.0, 1.5))
+            .unwrap_or(1.0);
+        for &raw in mono {
+            let s = (raw * gain).clamp(-1.0, 1.0);
+            level_acc += f64::from(s * s);
+            level_count += 1;
+            if level_count >= window_samples {
+                let rms = (level_acc / f64::from(level_count)).sqrt() as f32;
+                let meter = (rms * 280.0).clamp(0.0, 100.0) as u8;
+                level_cb(meter);
+                level_acc = 0.0;
+                level_count = 0;
+            }
+        }
+    };
+
+    let err_status = std::sync::Arc::clone(&on_status);
+    let err_fn = move |err| {
+        tracing::warn!(error = %err, "mic test stream error");
+        err_status(format!("Mic test error: {err}"));
+    };
+
+    let stream = match fmt {
+        SampleFormat::F32 => device.build_input_stream(
+            &stream_cfg,
+            move |data: &[f32], _| {
+                let ch = in_ch.max(1);
+                let frames = data.len() / ch;
+                let mut mono = Vec::with_capacity(frames);
+                for f in 0..frames {
+                    let mut sum = 0.0f32;
+                    for c in 0..ch {
+                        sum += data[f * ch + c];
+                    }
+                    mono.push(sum / ch as f32);
+                }
+                feed(&mono);
+            },
+            err_fn,
+            None,
+        ),
+        SampleFormat::I16 => device.build_input_stream(
+            &stream_cfg,
+            move |data: &[i16], _| {
+                let ch = in_ch.max(1);
+                let frames = data.len() / ch;
+                let mut mono = Vec::with_capacity(frames);
+                for f in 0..frames {
+                    let mut sum = 0.0f32;
+                    for c in 0..ch {
+                        sum += data[f * ch + c] as f32 / i16::MAX as f32;
+                    }
+                    mono.push(sum / ch as f32);
+                }
+                feed(&mono);
+            },
+            err_fn,
+            None,
+        ),
+        SampleFormat::U16 => device.build_input_stream(
+            &stream_cfg,
+            move |data: &[u16], _| {
+                let ch = in_ch.max(1);
+                let frames = data.len() / ch;
+                let mut mono = Vec::with_capacity(frames);
+                for f in 0..frames {
+                    let mut sum = 0.0f32;
+                    for c in 0..ch {
+                        sum += (data[f * ch + c] as f32 / 32768.0) - 1.0;
+                    }
+                    mono.push(sum / ch as f32);
+                }
+                feed(&mono);
+            },
+            err_fn,
+            None,
+        ),
+        _ => {
+            on_mic_level(0);
+            return;
+        }
+    };
+
+    let Ok(stream) = stream else {
+        on_mic_level(0);
+        return;
+    };
+    if stream.play().is_err() {
+        on_mic_level(0);
+        return;
+    }
+
+    while !stop.load(Ordering::Relaxed) {
+        std::thread::sleep(Duration::from_millis(80));
+    }
+    on_mic_level(0);
 }
 
 #[cfg(all(windows, feature = "livekit-media"))]

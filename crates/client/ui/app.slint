@@ -39,6 +39,8 @@ import {
     VoiceNestedRow,
     MemberListRow,
     VoiceParticipantCard,
+    VoiceStageTile,
+    MicLevelMeter,
     ContextMenuRow,
 } from "widgets.slint";
 import { MessageRow } from "message_row.slint";
@@ -172,6 +174,11 @@ export component AppWindow inherits Window {
     in property <string> voice-warning: "";
     in property <bool> media-engine-live: false;
     in property <string> media-status: "";
+    in property <bool> media-status-is-error: false;
+    in property <int> mic-level: 0;
+    in property <string> voice-call-duration: "";
+    in property <bool> remote-sharing: false;
+    in property <string> remote-sharer-name: "";
     in property <bool> has-video-frame: false;
     in property <image> video-frame;
     in property <string> video-frame-label: "";
@@ -230,6 +237,7 @@ export component AppWindow inherits Window {
     callback set-deafened(bool);
     callback set-ptt(bool);
     callback set-screen-sharing(bool);
+    callback set-mic-test(bool);
     callback media-settings-changed();
     callback demo-set-backup(bool);
     callback demo-simulate-incoming();
@@ -268,6 +276,16 @@ export component AppWindow inherits Window {
     in-out property <bool> noise-cancel-live: true;
     private property <bool> camera-on: false;
     private property <bool> noise-cancel: true;
+    private property <bool> mic-testing: false;
+    private property <string> input-profile: "isolation";
+    private property <bool> vc-watch-stream: false;
+    private property <bool> vc-fullscreen: false;
+    private property <bool> vc-hide-strip: false;
+    private property <bool> vc-more-open: false;
+    private property <bool> vc-grid-view: true;
+    private property <bool> vc-show-own-cam: true;
+    private property <bool> vc-show-non-video: true;
+    private property <bool> vc-sidebar-collapsed: false;
     in-out property <int> mic-device-idx: 0;
     in-out property <int> out-device-idx: 0;
     in-out property <int> cam-device-idx: 0;
@@ -321,9 +339,12 @@ export component AppWindow inherits Window {
     private property <bool> dm-empty: root.in-dm-view && root.channel-kind != "dm";
     private property <bool> viewing-voice-channel: !root.friends-open && root.channel-kind == "voice" && !root.dm-home;
     private property <bool> in-this-voice-channel: root.voice-connected && root.voice-channel-id == root.active-channel-id;
+    private property <bool> vc-has-remote-stream: root.remote-sharing || root.has-video-frame;
+    private property <bool> vc-focused-mode: root.viewing-voice-channel && root.in-this-voice-channel && (root.voice-sharing || (root.vc-has-remote-stream && root.vc-watch-stream));
+    private property <bool> vc-hide-chrome: root.vc-focused-mode && (root.vc-fullscreen || root.vc-sidebar-collapsed);
     private property <length> active-sidebar-w: root.width < 920px ? 196px : (root.width < 1180px ? 216px : Metrics.sidebar-w);
     private property <length> active-member-w: root.width < 1260px ? 210px : Metrics.member-w;
-    private property <bool> show-member-column: !root.friends-open && !root.in-dm-view && root.show-members && root.members.length > 0 && root.width >= 980px;
+    private property <bool> show-member-column: !root.friends-open && !root.in-dm-view && !root.vc-focused-mode && !root.vc-hide-chrome && root.show-members && root.members.length > 0 && root.width >= 980px;
     private property <bool> reconnecting-banner: root.workspace-visible && (root.connection-state == "reconnecting" || root.connection-state == "disconnected");
     private property <color> conn-color:
         root.connection-state == "online" ? Palette.success :
@@ -900,11 +921,26 @@ export component AppWindow inherits Window {
                     cam-device-idx <=> root.cam-device-idx;
                     input-volume <=> root.input-volume;
                     output-volume <=> root.output-volume;
+                    mic-level: root.mic-level;
+                    mic-testing <=> root.mic-testing;
+                    input-profile <=> root.input-profile;
                     close => { root.settings-open = false; }
                     sign-out => { root.sign-out(); }
                     set-presence(p) => { root.set-presence(p); }
                     arm-ptt(a) => { root.arm-ptt(a); }
                     refresh-devices => { root.refresh-devices(); }
+                    set-mic-test(a) => { root.set-mic-test(a); }
+                    set-input-profile(prof) => {
+                        root.input-profile = prof;
+                        if (prof == "isolation") {
+                            root.noise-cancel = true;
+                            root.noise-cancel-live = true;
+                        } else if (prof == "studio") {
+                            root.noise-cancel = false;
+                            root.noise-cancel-live = false;
+                        }
+                        root.media-settings-changed();
+                    }
                     demo-set-backup(b) => { root.demo-set-backup(b); }
                     demo-simulate-incoming => { root.demo-simulate-incoming(); }
                 }
@@ -1004,7 +1040,7 @@ export component AppWindow inherits Window {
                         spacing: 0px;
 
                         // === Region 1: Space Rail (68px) ===
-                        Rectangle {
+                        if !root.vc-hide-chrome : Rectangle {
                             width: Metrics.rail-w;
                             background: Palette.sidebar-bg;
 
@@ -1210,7 +1246,7 @@ export component AppWindow inherits Window {
                         }
 
                         // === Region 2: Navigation Sidebar (responsive) ===
-                        Rectangle {
+                        if !root.vc-hide-chrome : Rectangle {
                             width: root.active-sidebar-w;
                             background: Palette.sidebar-bg;
 
@@ -1584,6 +1620,84 @@ export component AppWindow inherits Window {
                                     }
                                 }
 
+                                // Compact Voice Connected panel (anchored above user bar whenever in voice)
+                                if root.voice-connected : Rectangle {
+                                    height: 48px;
+                                    background: Palette.panel-bg;
+
+                                    Rectangle {
+                                        x: 0;
+                                        y: 0;
+                                        width: parent.width;
+                                        height: 1px;
+                                        background: Palette.border-subtle;
+                                    }
+
+                                    HorizontalLayout {
+                                        x: 8px;
+                                        width: parent.width - 16px;
+                                        height: parent.height;
+                                        spacing: 6px;
+                                        cross-axis-alignment: CrossAxisAlignment.center;
+
+                                        Rectangle {
+                                            horizontal-stretch: 1;
+                                            height: 36px;
+                                            border-radius: Metrics.radius-xs;
+                                            background: vc-mini-ta.has-hover ? Palette.surface : transparent;
+
+                                            HorizontalLayout {
+                                                x: 4px;
+                                                width: parent.width - 8px;
+                                                height: parent.height;
+                                                spacing: 6px;
+                                                cross-axis-alignment: CrossAxisAlignment.center;
+                                                Icon {
+                                                    name: "signal";
+                                                    size: 16px;
+                                                    tint: root.voice-simulated ? Palette.warning : Palette.success;
+                                                }
+                                                VerticalLayout {
+                                                    horizontal-stretch: 1;
+                                                    alignment: LayoutAlignment.center;
+                                                    spacing: 0px;
+                                                    Text {
+                                                        text: root.voice-simulated ? "Simulated Voice" : "Voice Connected";
+                                                        color: root.voice-simulated ? Palette.warning : Palette.success;
+                                                        font-size: 11px;
+                                                        font-weight: 700;
+                                                        overflow: elide;
+                                                    }
+                                                    Text {
+                                                        text: root.voice-channel-name + (root.voice-call-duration != "" ? " · " + root.voice-call-duration : "");
+                                                        color: Palette.text-muted;
+                                                        font-size: 10px;
+                                                        overflow: elide;
+                                                    }
+                                                }
+                                            }
+                                            vc-mini-ta := TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => {
+                                                    root.friends-open = false;
+                                                    root.dm-home = false;
+                                                    if (root.voice-channel-id != "") {
+                                                        root.open-channel(root.voice-channel-id);
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        IconButton {
+                                            box-size: 28px;
+                                            icon-size: 16px;
+                                            icon: "call_end";
+                                            tint: Palette.danger;
+                                            clicked => { root.leave-voice(); }
+                                        }
+                                    }
+                                }
+
                                 // Current-user control panel anchored at bottom
                                 Rectangle {
                                     height: 56px;
@@ -1708,7 +1822,7 @@ export component AppWindow inherits Window {
                             spacing: 0px;
 
                             // Channel / DM / Voice Header (48px)
-                            Rectangle {
+                            if !root.vc-focused-mode : Rectangle {
                                 height: Metrics.header-h;
                                 background: Palette.app-bg;
 
@@ -1850,141 +1964,191 @@ export component AppWindow inherits Window {
                                 vertical-stretch: 1;
                                 clip: true;
 
-                                // --- Screen 6: Connected Voice Channel ---
-                                if root.viewing-voice-channel && root.in-this-voice-channel && !(root.in-dm-view && root.friends-open) : ScrollView {
+                                // --- Screen 6: Connected Voice Channel (Discord-style Stage + Focused Stream View) ---
+                                if root.viewing-voice-channel && root.in-this-voice-channel && !(root.in-dm-view && root.friends-open) : Rectangle {
                                     width: parent.width;
                                     height: parent.height;
-                                    content-width: self.width;
-                                    content-height: max(self.height, vc-main.preferred-height + 48px);
-                                    horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
-                                    vertical-scrollbar-policy: ScrollBarPolicy.as-needed;
+                                    background: root.vc-focused-mode ? #0B0D12 : #12151C;
+                                    clip: true;
 
-                                    vc-main := VerticalLayout {
-                                        x: root.width < 920px ? 14px : 24px;
-                                        y: root.width < 920px ? 14px : 24px;
-                                        width: parent.width - (root.width < 920px ? 28px : 48px);
-                                        height: self.preferred-height;
-                                        alignment: LayoutAlignment.start;
-                                        spacing: 16px;
+                                    // === A. Grid Stage Mode (when not watching a focused stream) ===
+                                    if !root.vc-focused-mode : Rectangle {
+                                        width: parent.width;
+                                        height: parent.height;
 
-                                        HorizontalLayout {
-                                            height: 22px;
-                                            cross-axis-alignment: CrossAxisAlignment.center;
-                                            Text {
-                                                text: "CONNECTED PARTICIPANTS — " + root.voice-participants.length;
-                                                color: Palette.text-muted;
-                                                font-size: 12px;
-                                                font-weight: 600;
-                                                letter-spacing: 0.4px;
-                                                vertical-alignment: center;
-                                                horizontal-stretch: 1;
-                                            }
-                                        }
-
-                                        if !root.media-engine-live && root.voice-warning != "" : Rectangle {
-                                            height: vw-row.preferred-height + 18px;
-                                            border-radius: Metrics.radius-md;
-                                            background: Palette.panel-bg;
+                                        // Subtle status pill at top-center (red on error, green when LiveKit connected)
+                                        if (root.media-engine-live && root.media-status != "") || (!root.media-engine-live && root.voice-warning != "") : Rectangle {
+                                            x: (parent.width - self.width) / 2;
+                                            y: 12px;
+                                            width: min(parent.width - 32px, st-row.preferred-width + 24px);
+                                            height: max(28px, st-row.preferred-height + 10px);
+                                            border-radius: 14px;
+                                            background: #1A1E28E8;
                                             border-width: 1px;
-                                            border-color: Palette.warning;
-                                            vw-row := HorizontalLayout {
+                                            border-color: root.media-engine-live
+                                                ? (root.media-status-is-error ? Palette.danger : Palette.success)
+                                                : Palette.warning;
+
+                                            st-row := HorizontalLayout {
                                                 x: 12px;
-                                                y: 9px;
-                                                width: parent.width - 24px;
-                                                spacing: 8px;
-                                                cross-axis-alignment: CrossAxisAlignment.center;
-                                                Icon { name: "info"; size: 16px; tint: Palette.warning; }
-                                                Text {
-                                                    text: root.voice-warning;
-                                                    color: Palette.warning;
-                                                    font-size: 12px;
-                                                    wrap: word-wrap;
-                                                    horizontal-stretch: 1;
-                                                }
-                                            }
-                                        }
-
-                                        if root.media-engine-live && root.media-status != "" : Rectangle {
-                                            height: ms-row.preferred-height + 14px;
-                                            border-radius: Metrics.radius-md;
-                                            background: Palette.panel-bg;
-                                            border-width: 1px;
-                                            border-color: Palette.success;
-                                            ms-row := HorizontalLayout {
-                                                x: 12px;
-                                                y: 7px;
-                                                width: parent.width - 24px;
-                                                spacing: 8px;
-                                                cross-axis-alignment: CrossAxisAlignment.center;
-                                                Icon { name: "signal"; size: 15px; tint: Palette.success; }
-                                                Text {
-                                                    text: root.media-status;
-                                                    color: Palette.success;
-                                                    font-size: 12px;
-                                                    wrap: word-wrap;
-                                                    horizontal-stretch: 1;
-                                                }
-                                            }
-                                        }
-
-                                        if root.has-video-frame || root.has-local-preview : Rectangle {
-                                            width: min(760px, parent.width);
-                                            height: root.has-video-frame ? min(420px, max(220px, self.width * 0.5625)) : 200px;
-                                            border-radius: Metrics.radius-md;
-                                            background: #0F1117;
-                                            border-width: 1px;
-                                            border-color: Palette.border-subtle;
-                                            clip: true;
-
-                                            if root.has-video-frame : Image {
-                                                width: parent.width;
                                                 height: parent.height;
-                                                source: root.video-frame;
-                                                image-fit: contain;
-                                            }
-                                            if root.has-video-frame && root.video-frame-label != "" : Rectangle {
-                                                x: 10px;
-                                                y: 10px;
-                                                width: vfl.preferred-width + 14px;
-                                                height: 22px;
-                                                border-radius: Metrics.radius-xs;
-                                                background: #0F1117CC;
-                                                vfl := Text {
-                                                    text: root.video-frame-label;
-                                                    color: #FFFFFF;
-                                                    font-size: 11px;
+                                                spacing: 8px;
+                                                cross-axis-alignment: CrossAxisAlignment.center;
+                                                Icon {
+                                                    name: root.media-engine-live
+                                                        ? (root.media-status-is-error ? "error" : "signal")
+                                                        : "info";
+                                                    size: 14px;
+                                                    tint: root.media-engine-live
+                                                        ? (root.media-status-is-error ? Palette.danger : Palette.success)
+                                                        : Palette.warning;
+                                                }
+                                                Text {
+                                                    max-width: max(120px, root.width - 420px);
+                                                    text: root.media-engine-live ? root.media-status : root.voice-warning;
+                                                    color: root.media-engine-live
+                                                        ? (root.media-status-is-error ? Palette.danger : Palette.success)
+                                                        : Palette.warning;
+                                                    font-size: 12px;
                                                     font-weight: 600;
-                                                    horizontal-alignment: center;
                                                     vertical-alignment: center;
+                                                    overflow: elide;
                                                 }
                                             }
-                                            if root.has-local-preview : Rectangle {
-                                                x: root.has-video-frame ? parent.width - self.width - 10px : (parent.width - self.width) / 2;
-                                                y: root.has-video-frame ? parent.height - self.height - 10px : 10px;
-                                                width: root.has-video-frame ? 160px : 320px;
-                                                height: root.has-video-frame ? 90px : 180px;
-                                                border-radius: Metrics.radius-sm;
-                                                background: #141821;
+                                        }
+
+                                        // Responsive Discord-style Participant Grid
+                                        if root.vc-grid-view : vc-grid := Rectangle {
+                                            property <bool> has-preview: root.vc-has-remote-stream && !root.voice-sharing;
+                                            property <int> stream-offset: self.has-preview ? 1 : 0;
+                                            property <int> total-tiles: self.stream-offset + root.voice-participants.length;
+                                            property <length> pad-x: root.width < 920px ? 16px : 28px;
+                                            property <length> top-off: ((root.media-engine-live && root.media-status != "") || (!root.media-engine-live && root.voice-warning != "")) ? 54px : 22px;
+                                            property <length> avail-w: max(200px, parent.width - self.pad-x * 2);
+                                            property <length> avail-h: max(160px, parent.height - self.top-off - 82px);
+                                            property <int> cols: self.total-tiles <= 1 ? 1 : ((self.total-tiles <= 4 || self.avail-w < 780px) ? 2 : 3);
+                                            property <int> rows: max(1, Math.ceil(self.total-tiles / max(1, self.cols)));
+                                            property <length> gap: 14px;
+                                            property <length> tile-w: self.total-tiles <= 1
+                                                ? min(580px, self.avail-w)
+                                                : (self.avail-w - (self.cols - 1) * self.gap) / self.cols;
+                                            property <length> tile-h: self.total-tiles <= 1
+                                                ? min(340px, min(self.tile-w * 0.62, self.avail-h))
+                                                : max(124px, min(self.tile-w * 0.62, (self.avail-h - (self.rows - 1) * self.gap) / self.rows));
+                                            property <length> grid-h: self.rows * self.tile-h + (self.rows - 1) * self.gap;
+                                            property <length> start-x: self.total-tiles <= 1 ? (self.avail-w - self.tile-w) / 2 : 0px;
+                                            property <length> start-y: max(0px, (self.avail-h - self.grid-h) / 2);
+
+                                            x: self.pad-x;
+                                            y: self.top-off;
+                                            width: self.avail-w;
+                                            height: self.avail-h;
+
+                                            // Remote Stream Preview Card with centered "Watch Stream" button
+                                            if vc-grid.has-preview : Rectangle {
+                                                x: vc-grid.start-x;
+                                                y: vc-grid.start-y;
+                                                width: vc-grid.tile-w;
+                                                height: vc-grid.tile-h;
+                                                border-radius: 12px;
+                                                background: #171B24;
                                                 border-width: 1px;
-                                                border-color: Palette.accent;
+                                                border-color: #2E3440;
                                                 clip: true;
-                                                Image {
+
+                                                if root.has-video-frame : Image {
                                                     width: parent.width;
                                                     height: parent.height;
-                                                    source: root.local-preview;
+                                                    source: root.video-frame;
                                                     image-fit: cover;
+                                                    opacity: 0.42;
+                                                }
+                                                Rectangle {
+                                                    width: parent.width;
+                                                    height: parent.height;
+                                                    background: rgba(10, 12, 18, 0.46);
+                                                }
+                                                Rectangle {
+                                                    x: parent.width - self.width - 10px;
+                                                    y: 10px;
+                                                    height: 20px;
+                                                    width: sp-lv.preferred-width + 10px;
+                                                    border-radius: 4px;
+                                                    background: #DA373C;
+                                                    sp-lv := Text {
+                                                        text: "LIVE";
+                                                        color: #FFFFFF;
+                                                        font-size: 10px;
+                                                        font-weight: 700;
+                                                        horizontal-alignment: center;
+                                                        vertical-alignment: center;
+                                                    }
+                                                }
+                                                Rectangle {
+                                                    x: (parent.width - self.width) / 2;
+                                                    y: (parent.height - self.height) / 2;
+                                                    height: 40px;
+                                                    width: ws-row.preferred-width + 32px;
+                                                    border-radius: 20px;
+                                                    background: ws-ta.has-hover ? #3D4456 : #2A2F3D;
+                                                    border-width: 1px;
+                                                    border-color: #464E62;
+                                                    ws-row := HorizontalLayout {
+                                                        x: 16px;
+                                                        height: parent.height;
+                                                        spacing: 8px;
+                                                        cross-axis-alignment: CrossAxisAlignment.center;
+                                                        Icon { name: "present_to_all"; size: 17px; tint: #FFFFFF; }
+                                                        Text {
+                                                            text: "Watch Stream";
+                                                            color: #FFFFFF;
+                                                            font-size: 13px;
+                                                            font-weight: 700;
+                                                            vertical-alignment: center;
+                                                        }
+                                                    }
+                                                    ws-ta := TouchArea {
+                                                        mouse-cursor: pointer;
+                                                        clicked => { root.vc-watch-stream = true; }
+                                                    }
+                                                }
+                                                Rectangle {
+                                                    x: 10px;
+                                                    y: parent.height - self.height - 10px;
+                                                    height: 24px;
+                                                    width: sp-nm.preferred-width + 16px;
+                                                    border-radius: 6px;
+                                                    background: rgba(11, 13, 18, 0.78);
+                                                    sp-nm := Text {
+                                                        text: (root.remote-sharer-name == "" ? "Live Stream" : root.remote-sharer-name + "'s Screen");
+                                                        color: #F2F4F8;
+                                                        font-size: 11px;
+                                                        font-weight: 600;
+                                                        horizontal-alignment: center;
+                                                        vertical-alignment: center;
+                                                    }
                                                 }
                                             }
-                                        }
 
-                                        VerticalLayout {
-                                            height: self.preferred-height;
-                                            alignment: LayoutAlignment.start;
-                                            spacing: 12px;
-                                            for p[idx] in root.voice-participants : VoiceParticipantCard {
-                                                width: min(760px, parent.width);
+                                            // Participant Tiles
+                                            for p[idx] in root.voice-participants : VoiceStageTile {
+                                                property <int> slot: idx + vc-grid.stream-offset;
+                                                property <int> safe-cols: max(1, vc-grid.cols);
+                                                property <int> r: Math.floor(self.slot / self.safe-cols);
+                                                property <int> c: self.slot - self.r * self.safe-cols;
+                                                property <int> items-in-row: min(self.safe-cols, vc-grid.total-tiles - self.r * self.safe-cols);
+                                                property <length> row-offset-x: vc-grid.total-tiles <= 1
+                                                    ? vc-grid.start-x
+                                                    : max(0px, (vc-grid.avail-w - (self.items-in-row * vc-grid.tile-w + (self.items-in-row - 1) * vc-grid.gap)) / 2);
+
+                                                x: self.row-offset-x + self.c * (vc-grid.tile-w + vc-grid.gap);
+                                                y: vc-grid.start-y + self.r * (vc-grid.tile-h + vc-grid.gap);
+                                                width: vc-grid.tile-w;
+                                                height: vc-grid.tile-h;
+                                                visible: root.vc-show-non-video || (p.is-me && root.camera-on && root.vc-show-own-cam && root.has-local-preview) || (!root.vc-has-remote-stream && !root.camera-on);
                                                 participant: p;
-                                                ptt-held: root.voice-ptt;
+                                                show-camera: p.is-me && root.camera-on && root.vc-show-own-cam && root.has-local-preview;
+                                                camera-frame: root.local-preview;
                                                 right-clicked => {
                                                     if (!p.is-me) {
                                                         root.header-menu-open = false;
@@ -2001,76 +2165,595 @@ export component AppWindow inherits Window {
                                                 }
                                             }
                                         }
+
+                                        // Compact List View (when Grid view toggle is off)
+                                        if !root.vc-grid-view : ScrollView {
+                                            x: 24px;
+                                            y: ((root.media-engine-live && root.media-status != "") || (!root.media-engine-live && root.voice-warning != "")) ? 54px : 20px;
+                                            width: parent.width - 48px;
+                                            height: max(120px, parent.height - 134px);
+                                            content-width: self.width;
+                                            content-height: max(self.height, lv-col.preferred-height + 16px);
+                                            horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+                                            vertical-scrollbar-policy: ScrollBarPolicy.as-needed;
+
+                                            lv-col := VerticalLayout {
+                                                width: min(680px, parent.width);
+                                                x: (parent.width - self.width) / 2;
+                                                height: self.preferred-height;
+                                                alignment: LayoutAlignment.start;
+                                                spacing: 10px;
+                                                for p[idx] in root.voice-participants : VoiceParticipantCard {
+                                                    participant: p;
+                                                    ptt-held: root.voice-ptt;
+                                                    right-clicked => {
+                                                        if (!p.is-me) {
+                                                            root.header-menu-open = false;
+                                                            root.profile-open = false;
+                                                            root.ctx-msg-id = "";
+                                                            root.user-ctx-id = p.id;
+                                                            root.user-ctx-name = p.name;
+                                                            root.user-ctx-is-me = p.is-me;
+                                                            root.user-ctx-member-idx = -1;
+                                                            root.user-ctx-row-idx = idx;
+                                                            root.user-ctx-anchor = "center";
+                                                            root.user-ctx-admin-note = false;
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // === B. Focused Stream / Screen-Share Mode (Video 2!) ===
+                                    if root.vc-focused-mode : Rectangle {
+                                        width: parent.width;
+                                        height: parent.height;
+                                        background: #0B0D12;
+
+                                        // Focused Top Bar
+                                        Rectangle {
+                                            x: 0;
+                                            y: 0;
+                                            width: parent.width;
+                                            height: 46px;
+                                            background: rgba(11, 13, 18, 0.85);
+
+                                            HorizontalLayout {
+                                                x: 14px;
+                                                width: parent.width - 28px;
+                                                height: parent.height;
+                                                spacing: 8px;
+                                                cross-axis-alignment: CrossAxisAlignment.center;
+
+                                                IconButton {
+                                                    box-size: 28px;
+                                                    icon-size: 16px;
+                                                    icon: "side_bar";
+                                                    active: root.vc-sidebar-collapsed;
+                                                    clicked => { root.vc-sidebar-collapsed = !root.vc-sidebar-collapsed; }
+                                                }
+                                                Icon { name: "volume_up"; size: 17px; tint: Palette.text-secondary; }
+                                                Text {
+                                                    text: root.voice-channel-name;
+                                                    color: Palette.text-primary;
+                                                    font-size: 13px;
+                                                    font-weight: 700;
+                                                    vertical-alignment: center;
+                                                }
+                                                Text { text: "|"; color: Palette.text-muted; font-size: 13px; vertical-alignment: center; }
+                                                Text {
+                                                    text: root.voice-sharing
+                                                        ? "Your Screen"
+                                                        : (root.remote-sharer-name == "" ? "Live Stream" : root.remote-sharer-name + "'s Screen");
+                                                    color: Palette.text-secondary;
+                                                    font-size: 13px;
+                                                    font-weight: 600;
+                                                    horizontal-stretch: 1;
+                                                    overflow: elide;
+                                                }
+
+                                                // Quality pill (e.g. 720p 15FPS)
+                                                Rectangle {
+                                                    height: 22px;
+                                                    width: qb-t.preferred-width + 14px;
+                                                    border-radius: 6px;
+                                                    background: #232834;
+                                                    border-width: 1px;
+                                                    border-color: #343C4E;
+                                                    qb-t := Text {
+                                                        text: root.share-res + " " + root.share-fps + "FPS";
+                                                        color: Palette.text-primary;
+                                                        font-size: 10px;
+                                                        font-weight: 700;
+                                                        horizontal-alignment: center;
+                                                        vertical-alignment: center;
+                                                    }
+                                                }
+
+                                                // Red LIVE badge
+                                                Rectangle {
+                                                    height: 22px;
+                                                    width: lv-top.preferred-width + 14px;
+                                                    border-radius: 6px;
+                                                    background: #DA373C;
+                                                    lv-top := Text {
+                                                        text: "LIVE";
+                                                        color: #FFFFFF;
+                                                        font-size: 10px;
+                                                        font-weight: 700;
+                                                        horizontal-alignment: center;
+                                                        vertical-alignment: center;
+                                                    }
+                                                }
+
+                                                // Back to Grid button
+                                                if !root.voice-sharing : IconButton {
+                                                    box-size: 28px;
+                                                    icon-size: 16px;
+                                                    icon: "grid_view";
+                                                    clicked => {
+                                                        root.vc-watch-stream = false;
+                                                        root.vc-fullscreen = false;
+                                                        root.vc-sidebar-collapsed = false;
+                                                    }
+                                                }
+
+                                                // Fullscreen Focus button
+                                                IconButton {
+                                                    box-size: 28px;
+                                                    icon-size: 17px;
+                                                    icon: root.vc-fullscreen ? "fullscreen_exit" : "fullscreen";
+                                                    active: root.vc-fullscreen;
+                                                    clicked => { root.vc-fullscreen = !root.vc-fullscreen; }
+                                                }
+                                            }
+                                        }
+
+                                        // Main Stage Area (either "You're sharing your screen!" or remote LiveKit video)
+                                        Rectangle {
+                                            x: 12px;
+                                            y: 50px;
+                                            width: parent.width - 24px;
+                                            height: max(120px, parent.height - 50px - (root.vc-hide-strip ? 84px : 178px));
+                                            border-radius: 10px;
+                                            background: #07080C;
+                                            clip: true;
+
+                                            // Remote video / screen share
+                                            if root.has-video-frame && !root.voice-sharing : Image {
+                                                width: parent.width;
+                                                height: parent.height;
+                                                source: root.video-frame;
+                                                image-fit: contain;
+                                            }
+
+                                            // Clean self-share placeholder (no infinite mirror!)
+                                            if root.voice-sharing : VerticalLayout {
+                                                x: (parent.width - self.width) / 2;
+                                                y: (parent.height - self.height) / 2;
+                                                width: min(400px, parent.width - 32px);
+                                                height: self.preferred-height;
+                                                alignment: LayoutAlignment.center;
+                                                spacing: 10px;
+                                                cross-axis-alignment: CrossAxisAlignment.center;
+
+                                                Text {
+                                                    text: "You're sharing your screen!";
+                                                    color: #FFFFFF;
+                                                    font-size: 18px;
+                                                    font-weight: 700;
+                                                    horizontal-alignment: center;
+                                                }
+                                                Text {
+                                                    text: "You can switch to other apps for your friends to see. (" + root.share-target + " · " + root.share-res + " " + root.share-fps + " fps" + (root.share-audio-muted ? " · Audio muted" : "") + ")";
+                                                    color: Palette.text-secondary;
+                                                    font-size: 12px;
+                                                    horizontal-alignment: center;
+                                                    wrap: word-wrap;
+                                                }
+                                                HorizontalLayout {
+                                                    height: 36px;
+                                                    alignment: LayoutAlignment.center;
+                                                    spacing: 10px;
+                                                    Rectangle {
+                                                        height: 36px;
+                                                        width: ss-stop-t.preferred-width + 32px;
+                                                        border-radius: 8px;
+                                                        background: ss-stop-ta.has-hover ? #FFFFFF : #E8EAF0;
+                                                        ss-stop-t := Text {
+                                                            text: "Stop sharing";
+                                                            color: #111318;
+                                                            font-size: 13px;
+                                                            font-weight: 700;
+                                                            horizontal-alignment: center;
+                                                            vertical-alignment: center;
+                                                        }
+                                                        ss-stop-ta := TouchArea {
+                                                            mouse-cursor: pointer;
+                                                            clicked => {
+                                                                root.set-screen-sharing(false);
+                                                                root.vc-fullscreen = false;
+                                                                root.vc-sidebar-collapsed = false;
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+
+                                            // Waiting for remote frame
+                                            if !root.voice-sharing && !root.has-video-frame : Text {
+                                                text: "Connecting to " + (root.remote-sharer-name == "" ? "live stream" : root.remote-sharer-name + "'s screen") + "…";
+                                                color: Palette.text-secondary;
+                                                font-size: 13px;
+                                                horizontal-alignment: center;
+                                                vertical-alignment: center;
+                                            }
+                                        }
+
+                                        // Bottom Horizontal Participant Strip (collapsible like Video 2!)
+                                        if !root.vc-hide-strip : Rectangle {
+                                            x: 16px;
+                                            y: parent.height - 168px;
+                                            width: parent.width - 32px;
+                                            height: 88px;
+
+                                            HorizontalLayout {
+                                                width: parent.width;
+                                                height: parent.height;
+                                                alignment: LayoutAlignment.center;
+                                                spacing: 10px;
+                                                cross-axis-alignment: CrossAxisAlignment.center;
+
+                                                for p[idx] in root.voice-participants : VoiceStageTile {
+                                                    width: 152px;
+                                                    height: 86px;
+                                                    compact: true;
+                                                    participant: p;
+                                                    show-camera: p.is-me && root.camera-on && root.vc-show-own-cam && root.has-local-preview;
+                                                    camera-frame: root.local-preview;
+                                                    right-clicked => {
+                                                        if (!p.is-me) {
+                                                            root.header-menu-open = false;
+                                                            root.profile-open = false;
+                                                            root.ctx-msg-id = "";
+                                                            root.user-ctx-id = p.id;
+                                                            root.user-ctx-name = p.name;
+                                                            root.user-ctx-is-me = p.is-me;
+                                                            root.user-ctx-member-idx = -1;
+                                                            root.user-ctx-row-idx = idx;
+                                                            root.user-ctx-anchor = "center";
+                                                            root.user-ctx-admin-note = false;
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        // Collapse / Expand participant strip pill button
+                                        Rectangle {
+                                            x: parent.width - 38px;
+                                            y: parent.height - (root.vc-hide-strip ? 72px : 136px);
+                                            width: 26px;
+                                            height: 26px;
+                                            border-radius: 13px;
+                                            background: strip-ta.has-hover ? #343C4E : #1E232E;
+                                            border-width: 1px;
+                                            border-color: #384052;
+                                            Icon {
+                                                name: root.vc-hide-strip ? "chevron_left" : "chevron_right";
+                                                size: 14px;
+                                                tint: Palette.text-primary;
+                                                x: 6px; y: 6px;
+                                            }
+                                            strip-ta := TouchArea {
+                                                mouse-cursor: pointer;
+                                                clicked => { root.vc-hide-strip = !root.vc-hide-strip; }
+                                            }
+                                        }
+                                    }
+
+                                    // === C. Floating Centered Pill Voice Control Dock (matches Videos 1 & 2!) ===
+                                    Rectangle {
+                                        x: (parent.width - self.width) / 2;
+                                        y: parent.height - self.height - 14px;
+                                        height: 54px;
+                                        width: dock-row.preferred-width + 20px;
+                                        border-radius: 14px;
+                                        background: rgba(22, 25, 34, 0.94);
+                                        border-width: 1px;
+                                        border-color: #323848;
+                                        drop-shadow-blur: 20px;
+                                        drop-shadow-color: rgba(0, 0, 0, 0.52);
+                                        drop-shadow-offset-y: 6px;
+
+                                        dock-row := HorizontalLayout {
+                                            x: 10px;
+                                            height: parent.height;
+                                            spacing: 8px;
+                                            cross-axis-alignment: CrossAxisAlignment.center;
+
+                                            // Split Mic button (Mute | ^ arrow -> Mic popup)
+                                            Rectangle {
+                                                height: 38px;
+                                                width: 62px;
+                                                border-radius: 10px;
+                                                background: root.voice-muted ? #3A2226 : #262B38;
+                                                border-width: 1px;
+                                                border-color: root.voice-muted ? Palette.danger : (root.mic-pop-open ? Palette.accent : #394052);
+                                                HorizontalLayout {
+                                                    width: parent.width;
+                                                    height: parent.height;
+                                                    spacing: 0px;
+                                                    Rectangle {
+                                                        width: 38px;
+                                                        height: parent.height;
+                                                        Icon {
+                                                            name: root.voice-muted ? "mic_off" : "mic";
+                                                            size: 18px;
+                                                            tint: root.voice-muted ? Palette.danger : #F2F4F8;
+                                                            x: 10px; y: 10px;
+                                                        }
+                                                        TouchArea {
+                                                            mouse-cursor: pointer;
+                                                            clicked => { root.set-muted(!root.voice-muted); }
+                                                        }
+                                                    }
+                                                    Rectangle { width: 1px; height: 22px; y: 8px; background: #394052; }
+                                                    Rectangle {
+                                                        width: 23px;
+                                                        height: parent.height;
+                                                        Icon {
+                                                            name: "expand_less";
+                                                            size: 14px;
+                                                            tint: root.voice-muted ? Palette.danger : Palette.text-secondary;
+                                                            x: 4.5px; y: 12px;
+                                                        }
+                                                        TouchArea {
+                                                            mouse-cursor: pointer;
+                                                            clicked => {
+                                                                root.out-pop-open = false;
+                                                                root.cam-pop-open = false;
+                                                                root.vc-more-open = false;
+                                                                root.presence-menu-open = false;
+                                                                root.mic-pop-open = !root.mic-pop-open;
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+
+                                            // Split Camera button (Cam On/Off | ^ arrow -> Camera popup)
+                                            Rectangle {
+                                                height: 38px;
+                                                width: 62px;
+                                                border-radius: 10px;
+                                                background: root.camera-on ? #232D47 : #262B38;
+                                                border-width: 1px;
+                                                border-color: root.camera-on || root.cam-pop-open ? Palette.accent : #394052;
+                                                HorizontalLayout {
+                                                    width: parent.width;
+                                                    height: parent.height;
+                                                    spacing: 0px;
+                                                    Rectangle {
+                                                        width: 38px;
+                                                        height: parent.height;
+                                                        Icon {
+                                                            name: root.camera-on ? "camera" : "videocam_off";
+                                                            size: 18px;
+                                                            tint: root.camera-on ? Palette.accent : #F2F4F8;
+                                                            x: 10px; y: 10px;
+                                                        }
+                                                        TouchArea {
+                                                            mouse-cursor: pointer;
+                                                            clicked => {
+                                                                root.camera-on = !root.camera-on;
+                                                                root.camera-on-live = root.camera-on;
+                                                                root.media-settings-changed();
+                                                            }
+                                                        }
+                                                    }
+                                                    Rectangle { width: 1px; height: 22px; y: 8px; background: #394052; }
+                                                    Rectangle {
+                                                        width: 23px;
+                                                        height: parent.height;
+                                                        Icon {
+                                                            name: "expand_less";
+                                                            size: 14px;
+                                                            tint: root.camera-on ? Palette.accent : Palette.text-secondary;
+                                                            x: 4.5px; y: 12px;
+                                                        }
+                                                        TouchArea {
+                                                            mouse-cursor: pointer;
+                                                            clicked => {
+                                                                root.mic-pop-open = false;
+                                                                root.out-pop-open = false;
+                                                                root.vc-more-open = false;
+                                                                root.presence-menu-open = false;
+                                                                root.cam-pop-open = !root.cam-pop-open;
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+
+                                            // Screen Share button
+                                            Rectangle {
+                                                width: 40px;
+                                                height: 38px;
+                                                border-radius: 10px;
+                                                background: root.voice-sharing ? #1E332B : (ds-ta.has-hover ? #343B4D : #262B38);
+                                                border-width: 1px;
+                                                border-color: root.voice-sharing ? Palette.success : #394052;
+                                                Icon {
+                                                    name: root.voice-sharing ? "stop_screen_share" : "present_to_all";
+                                                    size: 18px;
+                                                    tint: root.voice-sharing ? Palette.success : #F2F4F8;
+                                                    x: 11px; y: 10px;
+                                                }
+                                                ds-ta := TouchArea {
+                                                    mouse-cursor: pointer;
+                                                    clicked => {
+                                                        if (root.voice-sharing) {
+                                                            root.set-screen-sharing(false);
+                                                            root.vc-fullscreen = false;
+                                                            root.vc-sidebar-collapsed = false;
+                                                        } else {
+                                                            root.modal = "screen-share";
+                                                        }
+                                                    }
+                                                }
+                                            }
+
+                                            // Quick Share-Audio Mute toggle (only when sharing screen)
+                                            if root.voice-sharing : Rectangle {
+                                                width: 40px;
+                                                height: 38px;
+                                                border-radius: 10px;
+                                                background: root.share-audio-muted ? #3A2226 : #262B38;
+                                                border-width: 1px;
+                                                border-color: root.share-audio-muted ? Palette.danger : #394052;
+                                                Icon {
+                                                    name: root.share-audio-muted ? "volume_off" : "volume_up";
+                                                    size: 18px;
+                                                    tint: root.share-audio-muted ? Palette.danger : Palette.success;
+                                                    x: 11px; y: 10px;
+                                                }
+                                                TouchArea {
+                                                    mouse-cursor: pointer;
+                                                    clicked => { root.share-audio-muted = !root.share-audio-muted; }
+                                                }
+                                            }
+
+                                            // Noise Cancellation icon-only toggle
+                                            Rectangle {
+                                                width: 40px;
+                                                height: 38px;
+                                                border-radius: 10px;
+                                                background: root.noise-cancel ? #1E332B : (dnc-ta.has-hover ? #343B4D : #262B38);
+                                                border-width: 1px;
+                                                border-color: root.noise-cancel ? Palette.success : #394052;
+                                                Icon {
+                                                    name: "graphic_eq";
+                                                    size: 18px;
+                                                    tint: root.noise-cancel ? Palette.success : Palette.text-muted;
+                                                    x: 11px; y: 10px;
+                                                }
+                                                dnc-ta := TouchArea {
+                                                    mouse-cursor: pointer;
+                                                    clicked => {
+                                                        root.noise-cancel = !root.noise-cancel;
+                                                        root.noise-cancel-live = root.noise-cancel;
+                                                        root.input-profile = "custom";
+                                                        root.media-settings-changed();
+                                                    }
+                                                }
+                                            }
+
+                                            // More / View options (...) button
+                                            Rectangle {
+                                                width: 40px;
+                                                height: 38px;
+                                                border-radius: 10px;
+                                                background: root.vc-more-open ? #343B4D : (dmr-ta.has-hover ? #343B4D : #262B38);
+                                                border-width: 1px;
+                                                border-color: root.vc-more-open ? Palette.accent : #394052;
+                                                Icon {
+                                                    name: "more_horiz";
+                                                    size: 18px;
+                                                    tint: #F2F4F8;
+                                                    x: 11px; y: 10px;
+                                                }
+                                                dmr-ta := TouchArea {
+                                                    mouse-cursor: pointer;
+                                                    clicked => {
+                                                        root.mic-pop-open = false;
+                                                        root.out-pop-open = false;
+                                                        root.cam-pop-open = false;
+                                                        root.presence-menu-open = false;
+                                                        root.vc-more-open = !root.vc-more-open;
+                                                    }
+                                                }
+                                            }
+
+                                            // Red Leave Call button
+                                            Rectangle {
+                                                width: 52px;
+                                                height: 38px;
+                                                border-radius: 10px;
+                                                background: dlv-ta.has-hover ? #EC4A4F : #DA373C;
+                                                Icon {
+                                                    name: "call_end";
+                                                    size: 20px;
+                                                    tint: #FFFFFF;
+                                                    x: 16px; y: 9px;
+                                                }
+                                                dlv-ta := TouchArea {
+                                                    mouse-cursor: pointer;
+                                                    clicked => {
+                                                        root.vc-watch-stream = false;
+                                                        root.vc-fullscreen = false;
+                                                        root.vc-sidebar-collapsed = false;
+                                                        root.mic-pop-open = false;
+                                                        root.out-pop-open = false;
+                                                        root.cam-pop-open = false;
+                                                        root.vc-more-open = false;
+                                                        root.leave-voice();
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
 
-                                // --- Voice Lobby (selected voice channel, not joined yet) ---
+                                // --- Voice Lobby (clean Video 1 00:02 centered landing screen) ---
                                 if root.viewing-voice-channel && !root.in-this-voice-channel && !(root.in-dm-view && root.friends-open) : Rectangle {
                                     width: parent.width;
                                     height: parent.height;
+                                    background: #171D34;
 
-                                    Rectangle {
-                                        width: min(420px, parent.width - 32px);
-                                        height: vlob.preferred-height;
+                                    VerticalLayout {
                                         x: (parent.width - self.width) / 2;
-                                        y: max(20px, (parent.height - self.height) / 2);
-                                        border-radius: Metrics.radius-lg;
-                                        background: Palette.panel-bg;
-                                        border-width: 1px;
-                                        border-color: Palette.border-subtle;
+                                        y: (parent.height - self.height) / 2;
+                                        width: min(420px, parent.width - 32px);
+                                        height: self.preferred-height;
+                                        alignment: LayoutAlignment.center;
+                                        spacing: 12px;
+                                        cross-axis-alignment: CrossAxisAlignment.center;
 
-                                        vlob := VerticalLayout {
-                                            width: parent.width;
-                                            height: self.preferred-height;
-                                            alignment: LayoutAlignment.start;
-                                            padding: 24px;
-                                            spacing: 12px;
-                                            cross-axis-alignment: CrossAxisAlignment.center;
-
-                                            Rectangle {
-                                                width: 48px;
-                                                height: 48px;
-                                                border-radius: Metrics.radius-lg;
-                                                background: Palette.surface;
-                                                border-width: 1px;
-                                                border-color: Palette.border-subtle;
-                                                Icon {
-                                                    name: "volume_up";
-                                                    size: 24px;
-                                                    tint: Palette.accent;
-                                                    x: 12px;
-                                                    y: 12px;
+                                        Text {
+                                            text: root.channel-name;
+                                            color: #FFFFFF;
+                                            font-size: 28px;
+                                            font-weight: 700;
+                                            horizontal-alignment: center;
+                                        }
+                                        Text {
+                                            text: root.active-voice-count > 0
+                                                ? (root.active-voice-count == 1 ? "1 member is currently in voice" : root.active-voice-count + " members are currently in voice")
+                                                : "No one is currently in voice";
+                                            color: #C2C9DC;
+                                            font-size: 14px;
+                                            horizontal-alignment: center;
+                                        }
+                                        Rectangle { height: 6px; }
+                                        HorizontalLayout {
+                                            height: 40px;
+                                            alignment: LayoutAlignment.center;
+                                            spacing: 10px;
+                                            PrimaryButton {
+                                                horizontal-stretch: 0;
+                                                label: root.voice-connected ? "Switch Voice" : "Join Voice";
+                                                clicked => {
+                                                    root.vc-watch-stream = false;
+                                                    root.vc-fullscreen = false;
+                                                    root.join-voice(root.active-channel-id);
                                                 }
                                             }
-                                            Text {
-                                                text: root.channel-name;
-                                                color: Palette.text-primary;
-                                                font-size: 16px;
-                                                font-weight: 600;
-                                            }
-                                            Text {
-                                                text: root.active-voice-count > 0
-                                                    ? (root.active-voice-count == 1 ? "1 member currently connected." : root.active-voice-count + " members currently connected.")
-                                                    : "No one is in this voice channel yet.";
-                                                color: Palette.text-secondary;
-                                                font-size: 13px;
-                                            }
-                                            HorizontalLayout {
-                                                height: Metrics.control-h;
-                                                alignment: LayoutAlignment.center;
-                                                spacing: 10px;
-                                                PrimaryButton {
-                                                    horizontal-stretch: 0;
-                                                    label: root.voice-connected ? "Switch channel" : "Join voice";
-                                                    leading-icon: "volume_up";
-                                                    clicked => { root.join-voice(root.active-channel-id); }
-                                                }
-                                                if root.voice-connected : DestructiveButton {
-                                                    horizontal-stretch: 0;
-                                                    label: "Leave voice";
-                                                    leading-icon: "call_end";
-                                                    clicked => { root.leave-voice(); }
-                                                }
+                                            if root.voice-connected : DestructiveButton {
+                                                horizontal-stretch: 0;
+                                                label: "Leave Voice";
+                                                clicked => { root.leave-voice(); }
                                             }
                                         }
                                     }
@@ -2652,8 +3335,8 @@ export component AppWindow inherits Window {
                                 }
                             }
 
-                            // --- Screens 6 & 8: Persistent Voice / Screen-Sharing Control Bar ---
-                            if root.voice-connected : Rectangle {
+                            // --- Screens 6 & 8: Persistent Voice Bar (hidden inside voice view because floating dock replaces it) ---
+                            if root.voice-connected && !(root.viewing-voice-channel && root.in-this-voice-channel) && false : Rectangle {
                                 height: 56px;
                                 background: Palette.panel-bg;
 
@@ -3324,9 +4007,9 @@ export component AppWindow inherits Window {
                     TouchArea { clicked => { root.mic-pop-open = false; root.mic-list-open = false; } }
 
                     Rectangle {
-                        x: max(16px, min(parent.width - 260px, parent.width - (root.show-member-column ? root.active-member-w : 0px) - 380px));
-                        y: max(16px, parent.height - 56px - self.height - 8px);
-                        width: 248px;
+                        x: max(16px, min(parent.width - 276px, (parent.width - 260px) / 2 - 40px));
+                        y: max(16px, parent.height - 78px - self.height);
+                        width: 264px;
                         height: micp.preferred-height + 24px;
                         border-radius: Metrics.radius-md;
                         background: Palette.panel-bg;
@@ -3442,12 +4125,58 @@ export component AppWindow inherits Window {
                                     background: root.noise-cancel ? Palette.accent : transparent;
                                     border-width: 1.5px; border-color: root.noise-cancel ? Palette.accent : Palette.text-muted;
                                     if root.noise-cancel : Icon { name: "check"; size: 12px; tint: Palette.on-accent; x: 2px; y: 2px; }
-                                    TouchArea { mouse-cursor: pointer; clicked => { root.noise-cancel = !root.noise-cancel; } }
+                                    TouchArea { mouse-cursor: pointer; clicked => { root.noise-cancel = !root.noise-cancel; root.noise-cancel-live = root.noise-cancel; root.input-profile = "custom"; root.media-settings-changed(); } }
                                 }
                             }
 
+                            // Quick Input Profile selector (Voice Isolation / Studio / Custom)
+                            HorizontalLayout {
+                                height: 28px;
+                                spacing: 4px;
+                                for prof in [
+                                    { id: "isolation", label: "Isolation" },
+                                    { id: "studio", label: "Studio" },
+                                    { id: "custom", label: "Custom" },
+                                ] : Rectangle {
+                                    horizontal-stretch: 1;
+                                    height: 26px;
+                                    border-radius: 6px;
+                                    background: root.input-profile == prof.id ? Palette.accent : Palette.surface;
+                                    Text {
+                                        text: prof.label;
+                                        color: root.input-profile == prof.id ? Palette.on-accent : Palette.text-secondary;
+                                        font-size: 11px;
+                                        font-weight: 600;
+                                        horizontal-alignment: center;
+                                        vertical-alignment: center;
+                                    }
+                                    TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => {
+                                            root.input-profile = prof.id;
+                                            if (prof.id == "isolation") {
+                                                root.noise-cancel = true;
+                                                root.noise-cancel-live = true;
+                                            } else if (prof.id == "studio") {
+                                                root.noise-cancel = false;
+                                                root.noise-cancel-live = false;
+                                            }
+                                            root.media-settings-changed();
+                                        }
+                                    }
+                                }
+                            }
+
+                            // Live Input Level Meter
+                            VerticalLayout {
+                                height: self.preferred-height;
+                                spacing: 4px;
+                                Text { text: "Input Level"; color: Palette.text-secondary; font-size: 11px; font-weight: 600; }
+                                MicLevelMeter { level: root.mic-level; }
+                            }
+
                             ContextMenuRow {
-                                label: "Audio & Camera Settings";
+                                label: "Voice & Video Settings";
                                 icon: "settings";
                                 clicked => {
                                     root.mic-pop-open = false;
@@ -3597,8 +4326,8 @@ export component AppWindow inherits Window {
                     TouchArea { clicked => { root.cam-pop-open = false; } }
 
                     Rectangle {
-                        x: max(16px, min(parent.width - 260px, parent.width - (root.show-member-column ? root.active-member-w : 0px) - 300px));
-                        y: max(16px, parent.height - 56px - self.height - 8px);
+                        x: max(16px, min(parent.width - 264px, (parent.width - 248px) / 2 + 20px));
+                        y: max(16px, parent.height - 78px - self.height);
                         width: 248px;
                         height: camp.preferred-height + 24px;
                         border-radius: Metrics.radius-md;
@@ -3669,10 +4398,95 @@ export component AppWindow inherits Window {
 
                             Rectangle { height: 1px; background: Palette.border-subtle; }
                             ContextMenuRow {
-                                label: "Audio & Camera Settings";
+                                label: root.camera-on ? "Hide Camera Preview" : "Preview Camera";
+                                icon: root.camera-on ? "videocam_off" : "camera";
+                                clicked => {
+                                    root.camera-on = !root.camera-on;
+                                    root.camera-on-live = root.camera-on;
+                                    root.media-settings-changed();
+                                }
+                            }
+                            ContextMenuRow {
+                                label: "Video Settings";
                                 icon: "settings";
                                 clicked => {
                                     root.cam-pop-open = false;
+                                    root.settings-tab = 1;
+                                    root.settings-open = true;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // Voice Bar More (...) View Options Popover (matches Video 1 00:28!)
+                if root.workspace-visible && !root.settings-open && root.voice-connected && root.vc-more-open : Rectangle {
+                    width: parent.width;
+                    height: parent.height;
+                    background: transparent;
+                    TouchArea { clicked => { root.vc-more-open = false; } }
+
+                    Rectangle {
+                        x: max(16px, min(parent.width - 252px, (parent.width - self.width) / 2 + 110px));
+                        y: max(16px, parent.height - 80px - self.height);
+                        width: 236px;
+                        height: vmorep.preferred-height + 16px;
+                        border-radius: Metrics.radius-md;
+                        background: Palette.panel-bg;
+                        border-width: 1px;
+                        border-color: Palette.border-subtle;
+                        drop-shadow-blur: 22px;
+                        drop-shadow-color: Palette.shadow;
+                        drop-shadow-offset-y: 6px;
+                        TouchArea {}
+
+                        vmorep := VerticalLayout {
+                            x: 8px; y: 8px; width: parent.width - 16px; height: self.preferred-height;
+                            alignment: LayoutAlignment.start; spacing: 2px;
+
+                            for opt in [
+                                { id: "grid", label: "Grid view", checked: root.vc-grid-view },
+                                { id: "own-cam", label: "Show My Own Camera", checked: root.vc-show-own-cam },
+                                { id: "non-video", label: "Show Non-Video Participants", checked: root.vc-show-non-video },
+                            ] : Rectangle {
+                                height: 32px;
+                                border-radius: Metrics.radius-xs;
+                                background: vmo-ta.has-hover ? Palette.surface : transparent;
+                                HorizontalLayout {
+                                    x: 8px; width: parent.width - 16px; height: parent.height; spacing: 8px; cross-axis-alignment: CrossAxisAlignment.center;
+                                    Text { text: opt.label; color: Palette.text-primary; font-size: 12px; horizontal-stretch: 1; overflow: elide; }
+                                    Rectangle {
+                                        width: 16px; height: 16px; border-radius: 3px;
+                                        background: opt.checked ? Palette.accent : transparent;
+                                        border-width: 1.5px; border-color: opt.checked ? Palette.accent : Palette.text-muted;
+                                        if opt.checked : Icon { name: "check"; size: 11px; tint: Palette.on-accent; x: 2.5px; y: 2.5px; }
+                                    }
+                                }
+                                vmo-ta := TouchArea {
+                                    mouse-cursor: pointer;
+                                    clicked => {
+                                        if (opt.id == "grid") { root.vc-grid-view = !root.vc-grid-view; }
+                                        if (opt.id == "own-cam") { root.vc-show-own-cam = !root.vc-show-own-cam; }
+                                        if (opt.id == "non-video") { root.vc-show-non-video = !root.vc-show-non-video; }
+                                    }
+                                }
+                            }
+
+                            if root.vc-focused-mode : Rectangle { height: 1px; background: Palette.border-subtle; }
+                            if root.vc-focused-mode : ContextMenuRow {
+                                label: root.vc-fullscreen ? "Exit Fullscreen Focus" : "Fullscreen Focus";
+                                icon: root.vc-fullscreen ? "fullscreen_exit" : "fullscreen";
+                                clicked => {
+                                    root.vc-fullscreen = !root.vc-fullscreen;
+                                    root.vc-more-open = false;
+                                }
+                            }
+                            Rectangle { height: 1px; background: Palette.border-subtle; }
+                            ContextMenuRow {
+                                label: "Voice & Video Settings";
+                                icon: "settings";
+                                clicked => {
+                                    root.vc-more-open = false;
                                     root.settings-tab = 1;
                                     root.settings-open = true;
                                 }

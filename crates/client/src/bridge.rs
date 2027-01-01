@@ -48,6 +48,7 @@ pub struct Shell {
     handle: Arc<ClientHandle>,
     _ptt: Arc<platform::PttMonitor>,
     _media: Arc<crate::media::MediaController>,
+    _call_timer: slint::Timer,
 }
 
 impl Shell {
@@ -90,6 +91,7 @@ impl Shell {
 
         let media = {
             let weak_status = ui.as_weak();
+            let weak_level = ui.as_weak();
             let weak_frame = ui.as_weak();
             let weak_clear = ui.as_weak();
             Arc::new(crate::media::MediaController::start(
@@ -97,9 +99,29 @@ impl Shell {
                 crate::media::MediaCallbacks {
                     on_status: Arc::new(move |text| {
                         let weak = weak_status.clone();
+                        let is_err = {
+                            let lower = text.to_ascii_lowercase();
+                            lower.contains("error")
+                                || lower.contains("could not")
+                                || lower.contains("no microphone")
+                                || lower.contains("no speaker")
+                                || lower.contains("no display")
+                                || lower.contains("unsupported")
+                                || lower.contains("warning")
+                                || lower.contains("disconnected")
+                        };
                         let _ = slint::invoke_from_event_loop(move || {
                             if let Some(ui) = weak.upgrade() {
+                                ui.set_media_status_is_error(is_err);
                                 ui.set_media_status(text.into());
+                            }
+                        });
+                    }),
+                    on_mic_level: Arc::new(move |level| {
+                        let weak = weak_level.clone();
+                        let _ = slint::invoke_from_event_loop(move || {
+                            if let Some(ui) = weak.upgrade() {
+                                ui.set_mic_level(level as i32);
                             }
                         });
                     }),
@@ -219,11 +241,48 @@ impl Shell {
             }
         });
 
+        let call_timer = slint::Timer::default();
+        {
+            let weak = ui.as_weak();
+            let elapsed = std::cell::Cell::new(0u64);
+            let last_chan = RefCell::new(String::new());
+            call_timer.start(
+                slint::TimerMode::Repeated,
+                std::time::Duration::from_secs(1),
+                move || {
+                    let Some(ui) = weak.upgrade() else {
+                        return;
+                    };
+                    if !ui.get_voice_connected() {
+                        elapsed.set(0);
+                        last_chan.borrow_mut().clear();
+                        ui.set_voice_call_duration("".into());
+                        return;
+                    }
+                    let cid = ui.get_voice_channel_id().to_string();
+                    let mut prev = last_chan.borrow_mut();
+                    if *prev != cid {
+                        *prev = cid;
+                        elapsed.set(0);
+                    }
+                    let secs = elapsed.get() + 1;
+                    elapsed.set(secs);
+                    let label = if secs >= 3600 {
+                        format!("{}:{:02}:{:02}", secs / 3600, (secs % 3600) / 60, secs % 60)
+                    } else {
+                        format!("{}:{:02}", secs / 60, secs % 60)
+                    };
+                    ui.set_voice_call_duration(label.into());
+                },
+            );
+        }
+
         Ok(Self {
             ui,
             handle,
             _ptt: ptt,
             _media: media,
+            _call_timer: call_timer,
         })
     }
 
@@ -591,6 +650,17 @@ pub fn apply_state(ui: &AppWindow, state: &UiState, mode_label: &str) {
     ui.set_voice_ptt(voice.ptt_active);
     ui.set_voice_sharing(voice.screen_sharing);
     ui.set_voice_simulated(voice.simulated);
+    let remote_sharer = voice
+        .participants
+        .iter()
+        .find(|p| p.screen_sharing && !p.is_me);
+    ui.set_remote_sharing(remote_sharer.is_some());
+    ui.set_remote_sharer_name(
+        remote_sharer
+            .map(|p| p.name.clone())
+            .unwrap_or_default()
+            .into(),
+    );
     ui.set_voice_warning(voice.warning.clone().unwrap_or_default().into());
 
     // Keep tray menu in sync with voice state
@@ -1597,6 +1667,20 @@ fn install_callbacks(
                 let state = handle.state();
                 sync_media_from_ui(&ui, &state, &media);
             }
+        }
+    });
+    ui.on_set_mic_test({
+        let weak = ui.as_weak();
+        let media = Arc::clone(media);
+        move |active: bool| {
+            let mic_name = weak
+                .upgrade()
+                .and_then(|ui| {
+                    let idx = ui.get_mic_device_idx().max(0) as usize;
+                    ui.get_mic_devices().row_data(idx).map(|s| s.to_string())
+                })
+                .unwrap_or_default();
+            media.set_mic_test(active, mic_name);
         }
     });
     ui.on_demo_set_backup({

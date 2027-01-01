@@ -670,6 +670,20 @@ export component VoiceNestedRow inherits Rectangle {
             horizontal-stretch: 1;
             overflow: elide;
         }
+        if root.participant.sharing : Rectangle {
+            height: 15px;
+            width: lv-t.preferred-width + 8px;
+            border-radius: 4px;
+            background: #DA373C;
+            lv-t := Text {
+                text: "LIVE";
+                color: #FFFFFF;
+                font-size: 9px;
+                font-weight: 700;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
         if root.participant.speaking : Icon {
             name: "graphic_eq";
             size: 14px;
@@ -836,6 +850,144 @@ export component VoiceParticipantCard inherits Rectangle {
             if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
                 root.right-clicked();
             }
+        }
+    }
+}
+
+export component VoiceStageTile inherits Rectangle {
+    in property <VoiceParticipantItem> participant;
+    in property <bool> show-camera: false;
+    in property <image> camera-frame;
+    in property <bool> compact: false;
+    callback right-clicked();
+
+    border-radius: root.compact ? Metrics.radius-md : 12px;
+    background: #1C2029;
+    border-width: root.participant.speaking ? 2.5px : 1px;
+    border-color: root.participant.speaking ? Palette.success : #2E3440;
+    clip: true;
+    animate border-color { duration: 120ms; }
+
+    // Live camera feed when active
+    if root.show-camera : Image {
+        width: parent.width;
+        height: parent.height;
+        source: root.camera-frame;
+        image-fit: cover;
+    }
+
+    // Centered circular avatar when camera is off
+    if !root.show-camera : Rectangle {
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2 - (root.compact ? 4px : 6px);
+        width: root.compact ? min(44px, min(parent.width, parent.height) * 0.46) : min(84px, min(parent.width, parent.height) * 0.42);
+        height: self.width;
+        border-radius: self.width / 2;
+        background: root.participant.color;
+        border-width: root.participant.speaking ? 3px : 0px;
+        border-color: Palette.success;
+
+        Text {
+            text: root.participant.initial;
+            color: #FFFFFF;
+            font-size: max(13px, parent.width * 0.36);
+            font-weight: 700;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    // LIVE badge top-right when sharing screen
+    if root.participant.sharing : Rectangle {
+        x: parent.width - self.width - (root.compact ? 6px : 10px);
+        y: root.compact ? 6px : 10px;
+        height: root.compact ? 16px : 20px;
+        width: tile-live.preferred-width + 10px;
+        border-radius: 4px;
+        background: #DA373C;
+        tile-live := Text {
+            text: "LIVE";
+            color: #FFFFFF;
+            font-size: root.compact ? 9px : 10px;
+            font-weight: 700;
+            horizontal-alignment: center;
+            vertical-alignment: center;
+        }
+    }
+
+    // Bottom-left name & mute status pill
+    Rectangle {
+        x: root.compact ? 6px : 10px;
+        y: parent.height - self.height - (root.compact ? 6px : 10px);
+        height: root.compact ? 22px : 26px;
+        width: min(parent.width - (root.compact ? 12px : 20px), np-row.preferred-width + 14px);
+        border-radius: 6px;
+        background: rgba(11, 13, 18, 0.78);
+
+        np-row := HorizontalLayout {
+            x: 7px;
+            height: parent.height;
+            spacing: 5px;
+            cross-axis-alignment: CrossAxisAlignment.center;
+
+            if root.participant.deafened : Icon {
+                name: "headset_off";
+                size: root.compact ? 12px : 13px;
+                tint: Palette.danger;
+            }
+            if !root.participant.deafened && root.participant.muted : Icon {
+                name: "mic_off";
+                size: root.compact ? 12px : 13px;
+                tint: Palette.danger;
+            }
+            if !root.participant.deafened && !root.participant.muted && root.participant.speaking : Icon {
+                name: "graphic_eq";
+                size: root.compact ? 12px : 13px;
+                tint: Palette.success;
+            }
+            Text {
+                max-width: max(40px, root.width - (root.compact ? 38px : 52px));
+                text: root.participant.name + (root.participant.is-me && !root.compact ? " (You)" : "");
+                color: #F2F4F8;
+                font-size: root.compact ? 10px : 12px;
+                font-weight: 600;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+        }
+    }
+
+    TouchArea {
+        pointer-event(event) => {
+            if (event.kind == PointerEventKind.down && event.button == PointerEventButton.right) {
+                root.right-clicked();
+            }
+        }
+    }
+}
+
+export component MicLevelMeter inherits Rectangle {
+    in property <int> level: 0; // 0..=100
+
+    height: 16px;
+    background: transparent;
+
+    HorizontalLayout {
+        width: parent.width;
+        height: parent.height;
+        spacing: 2px;
+        cross-axis-alignment: CrossAxisAlignment.center;
+
+        for idx in [
+            0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11,
+            12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23
+        ] : Rectangle {
+            horizontal-stretch: 1;
+            height: 12px;
+            border-radius: 2px;
+            background: ((idx + 1) * 4) <= root.level
+                ? (idx < 10 ? #E5AC58 : (idx < 18 ? #8AC96E : #42B883))
+                : Palette.surface-active;
         }
     }
 }
