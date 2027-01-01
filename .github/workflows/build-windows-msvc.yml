@@ -25,11 +25,11 @@ jobs:
           shared-key: windows-msvc-livekit
           cache-on-failure: true
 
-      - name: Pin compatible livekit-protocol 0.7.x for livekit-api 0.5.6
+      - name: Work around upstream livekit-api 0.5.6 vs livekit-protocol 0.7.13 mismatch
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          # Ensure Cargo.lock contains the livekit 0.7.x graph before pinning.
+          # Ensure Cargo.lock contains the livekit 0.7.x graph.
           cargo tree -p blakevoicex-client --features livekit-media -i livekit --depth 1
           cargo tree -p blakevoicex-client --features livekit-media -i livekit-api --depth 1
 
@@ -43,18 +43,71 @@ jobs:
             Select-Object -First 1
 
           $lock = Get-Content -Raw Cargo.lock
-          $m = [regex]::Match($lock, 'name = "livekit-protocol"\s+version = "(0\.7\.\d+)"')
-          if ($m.Success -and $targetProto) {
-            $curProto = $m.Groups[1].Value
-            Write-Host "livekit-api 0.5.6 ($apiDate) -> pinning livekit-protocol@$curProto to $($targetProto.num) ($($targetProto.created_at))"
-            if ($curProto -ne $targetProto.num) {
-              cargo update -p "livekit-protocol@$curProto" --precise $targetProto.num
-              if ($LASTEXITCODE -ne 0) {
-                throw "Failed to pin livekit-protocol@$curProto to $($targetProto.num)"
+          $mp = [regex]::Match($lock, 'name = "livekit-protocol"\s+version = "(0\.7\.\d+)"')
+          $md = [regex]::Match($lock, 'name = "livekit-datatrack"\s+version = "(0\.1\.\d+)"')
+
+          $pinned = $false
+          if ($mp.Success -and $targetProto -and $mp.Groups[1].Value -ne $targetProto.num) {
+            $curProto = $mp.Groups[1].Value
+            $protoTargetNum = $targetProto.num
+            if ($md.Success) {
+              $curData = $md.Groups[1].Value
+              $dataVers = (Invoke-RestMethod -Headers $headers "https://crates.io/api/v1/crates/livekit-datatrack/versions").versions |
+                Where-Object { -not $_.yanked -and $_.num -like "0.1.*" -and ([datetime]$_.created_at) -le $apiDate } |
+                Sort-Object { [datetime]$_.created_at } -Descending
+              foreach ($dv in $dataVers) {
+                $deps = (Invoke-RestMethod -Headers $headers "https://crates.io/api/v1/crates/livekit-datatrack/$($dv.num)/dependencies").dependencies
+                $pdep = $deps | Where-Object { $_.crate_id -eq "livekit-protocol" } | Select-Object -First 1
+                Write-Host "livekit-datatrack $($dv.num) requires livekit-protocol $($pdep.req)"
+                if ($pdep -and $pdep.req -notmatch '0\.7\.1[1-9]') {
+                  Write-Host "Trying pin: livekit-datatrack@$curData -> $($dv.num), livekit-protocol@$curProto -> $protoTargetNum"
+                  cargo update -p "livekit-datatrack@$curData" --precise $dv.num
+                  if ($LASTEXITCODE -eq 0) {
+                    cargo update -p "livekit-protocol@$curProto" --precise $protoTargetNum
+                    if ($LASTEXITCODE -eq 0) {
+                      $pinned = $true
+                      break
+                    }
+                  }
+                }
               }
             }
-          } else {
-            Write-Host "No 0.7.x livekit-protocol pin needed (found: $($m.Groups[1].Value))"
+          }
+
+          if (-not $pinned) {
+            Write-Host "Clean version pin unavailable; patching livekit-api 0.5.6 ConnectWhatsAppCallRequest::wait_until_answered on runner only."
+            $cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE ".cargo" }
+            $srcDir = Get-ChildItem -Path (Join-Path $cargoHome "registry\src") -Recurse -Directory -Filter "livekit-api-0.5.6" | Select-Object -First 1
+            if (-not $srcDir) {
+              cargo fetch --target x86_64-pc-windows-msvc
+              $srcDir = Get-ChildItem -Path (Join-Path $cargoHome "registry\src") -Recurse -Directory -Filter "livekit-api-0.5.6" | Select-Object -First 1
+            }
+            if (-not $srcDir) {
+              throw "Could not locate livekit-api-0.5.6 in cargo registry cache."
+            }
+            $dstDir = Join-Path $env:RUNNER_TEMP "livekit-api-0.5.6"
+            if (Test-Path $dstDir) { Remove-Item -Recurse -Force $dstDir }
+            Copy-Item -Recurse $srcDir.FullName $dstDir
+            $connFile = Join-Path $dstDir "src\services\connector.rs"
+            $content = Get-Content -Raw $connFile
+            $protoDir = Get-ChildItem -Path (Join-Path $cargoHome "registry\src") -Recurse -Directory -Filter "livekit-protocol-0.7.*" | Sort-Object Name -Descending | Select-Object -First 1
+            $fieldVal = "false"
+            if ($protoDir) {
+              $hit = Get-ChildItem -Path $protoDir.FullName -Recurse -File -Filter "*.rs" |
+                Select-String -Pattern 'pub wait_until_answered:\s*Option<' -Quiet |
+                Select-Object -First 1
+              if ($hit) { $fieldVal = "None" }
+            }
+            Write-Host "Using wait_until_answered: $fieldVal"
+            $updated = $content -replace '(proto::ConnectWhatsAppCallRequest\s*\{)', "`$1`n                wait_until_answered: $fieldVal,"
+            if ($updated -eq $content) {
+              throw "Pattern proto::ConnectWhatsAppCallRequest { not found in connector.rs"
+            }
+            Set-Content -Path $connFile -Value $updated -NoNewline
+            $dstSlash = $dstDir -replace '\\', '/'
+            New-Item -ItemType Directory -Force -Path ".cargo" | Out-Null
+            Add-Content -Path ".cargo\config.toml" -Value "`n[patch.crates-io]`nlivekit-api = { path = `"$dstSlash`" }`n"
+            Write-Host "Patched livekit-api 0.5.6 at $dstDir"
           }
 
       - name: Run protocol tests
