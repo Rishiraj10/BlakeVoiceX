@@ -25,12 +25,37 @@ jobs:
           shared-key: windows-msvc-livekit
           cache-on-failure: true
 
-      - name: Inspect resolved LiveKit crate versions
+      - name: Pin compatible livekit-protocol 0.7.x for livekit-api 0.5.6
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Stop"
+          # Ensure Cargo.lock contains the livekit 0.7.x graph before pinning.
           cargo tree -p blakevoicex-client --features livekit-media -i livekit --depth 1
           cargo tree -p blakevoicex-client --features livekit-media -i livekit-api --depth 1
-          cargo tree -p blakevoicex-client --features livekit-media -i livekit-protocol --depth 1
+
+          $headers = @{ "User-Agent" = "BlakeVoiceX-CI (https://github.com/Rishiraj10/BlakeVoiceX)" }
+          $apiMeta = Invoke-RestMethod -Headers $headers "https://crates.io/api/v1/crates/livekit-api/0.5.6"
+          $apiDate = [datetime]$apiMeta.version.created_at
+          $protoMeta = Invoke-RestMethod -Headers $headers "https://crates.io/api/v1/crates/livekit-protocol/versions"
+          $targetProto = $protoMeta.versions |
+            Where-Object { -not $_.yanked -and $_.num -like "0.7.*" -and ([datetime]$_.created_at) -le $apiDate } |
+            Sort-Object { [datetime]$_.created_at } -Descending |
+            Select-Object -First 1
+
+          $lock = Get-Content -Raw Cargo.lock
+          $m = [regex]::Match($lock, 'name = "livekit-protocol"\s+version = "(0\.7\.\d+)"')
+          if ($m.Success -and $targetProto) {
+            $curProto = $m.Groups[1].Value
+            Write-Host "livekit-api 0.5.6 ($apiDate) -> pinning livekit-protocol@$curProto to $($targetProto.num) ($($targetProto.created_at))"
+            if ($curProto -ne $targetProto.num) {
+              cargo update -p "livekit-protocol@$curProto" --precise $targetProto.num
+              if ($LASTEXITCODE -ne 0) {
+                throw "Failed to pin livekit-protocol@$curProto to $($targetProto.num)"
+              }
+            }
+          } else {
+            Write-Host "No 0.7.x livekit-protocol pin needed (found: $($m.Groups[1].Value))"
+          }
 
       - name: Run protocol tests
         run: cargo test -p blakevoicex-protocol
