@@ -1233,6 +1233,7 @@ fn sync_media_from_ui(ui: &AppWindow, state: &UiState, media: &crate::media::Med
     let share_target = ui.get_share_target().to_string();
     let share_res = ui.get_share_res().to_string();
     let share_fps = ui.get_share_fps().clamp(15, 30) as u32;
+    let share_audio_muted = ui.get_share_audio_muted();
     let muted = state.voice.muted;
     let deafened = state.voice.deafened;
     let ptt_active = state.voice.ptt_active;
@@ -1248,6 +1249,7 @@ fn sync_media_from_ui(ui: &AppWindow, state: &UiState, media: &crate::media::Med
         s.share_target = share_target;
         s.share_res = share_res;
         s.share_fps = share_fps;
+        s.share_audio_muted = share_audio_muted;
         s.mic_device_name = mic_name;
         s.out_device_name = out_name;
         s.cam_device_idx = cam_idx;
@@ -1578,6 +1580,53 @@ fn install_callbacks(
             }
         }
     });
+    ui.on_refresh_share_sources({
+        let weak = ui.as_weak();
+        move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.set_share_sources_loading(true);
+            }
+            let weak_bg = weak.clone();
+            let _ = std::thread::Builder::new()
+                .name("bvx-share-enum".to_owned())
+                .spawn(move || {
+                    let (windows, monitors) = crate::media::enumerate_share_sources();
+                    let _ = slint::invoke_from_event_loop(move || {
+                        if let Some(ui) = weak_bg.upgrade() {
+                            let to_item = |p: crate::media::ShareSourcePreview| {
+                                let has_thumb = p.width > 0
+                                    && p.height > 0
+                                    && p.rgba.len() == (p.width * p.height * 4) as usize;
+                                let thumb = if has_thumb {
+                                    let buf =
+                                        slint::SharedPixelBuffer::<slint::Rgba8Pixel>::clone_from_slice(
+                                            &p.rgba, p.width, p.height,
+                                        );
+                                    slint::Image::from_rgba8(buf)
+                                } else {
+                                    slint::Image::default()
+                                };
+                                ShareSourceItem {
+                                    id: p.id.into(),
+                                    title: p.title.into(),
+                                    width: p.width as i32,
+                                    height: p.height as i32,
+                                    has_thumb,
+                                    thumb,
+                                }
+                            };
+                            ui.set_share_windows(model(
+                                windows.into_iter().map(to_item).collect(),
+                            ));
+                            ui.set_share_screens(model(
+                                monitors.into_iter().map(to_item).collect(),
+                            ));
+                            ui.set_share_sources_loading(false);
+                        }
+                    });
+                });
+        }
+    });
     ui.on_quick_dm({
         let handle = Arc::clone(handle);
         let pending_quick_dm = Arc::clone(pending_quick_dm);
@@ -1671,16 +1720,29 @@ fn install_callbacks(
     });
     ui.on_set_mic_test({
         let weak = ui.as_weak();
+        let handle = Arc::clone(handle);
         let media = Arc::clone(media);
         move |active: bool| {
-            let mic_name = weak
-                .upgrade()
-                .and_then(|ui| {
-                    let idx = ui.get_mic_device_idx().max(0) as usize;
-                    ui.get_mic_devices().row_data(idx).map(|s| s.to_string())
-                })
-                .unwrap_or_default();
-            media.set_mic_test(active, mic_name);
+            let (mic_name, out_name) = if let Some(ui) = weak.upgrade() {
+                let state = handle.state();
+                sync_media_from_ui(&ui, &state, &media);
+                let mic_idx = ui.get_mic_device_idx().max(0) as usize;
+                let out_idx = ui.get_out_device_idx().max(0) as usize;
+                let mic = ui
+                    .get_mic_devices()
+                    .row_data(mic_idx)
+                    .map(|s| s.to_string())
+                    .unwrap_or_default();
+                let out = ui
+                    .get_out_devices()
+                    .row_data(out_idx)
+                    .map(|s| s.to_string())
+                    .unwrap_or_default();
+                (mic, out)
+            } else {
+                (String::new(), String::new())
+            };
+            media.set_mic_test(active, mic_name, out_name);
         }
     });
     ui.on_demo_set_backup({

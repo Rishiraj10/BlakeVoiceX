@@ -21,7 +21,7 @@ import {
     TextField,
     ContextMenuRow,
 } from "widgets.slint";
-import { MemberItem } from "types.slint";
+import { MemberItem, ShareSourceItem } from "types.slint";
 
 // ---------------------------------------------------------------------------------------------
 // Dashed circular upload badge helper (used in CreateChatroomDialog & ChatroomSettingsDialog)
@@ -767,67 +767,111 @@ export component ChatroomSettingsDialog inherits Rectangle {
 }
 
 // ---------------------------------------------------------------------------------------------
-// Screen Share Picker (Entire screen or Window · 480p/720p · 15/30 fps · Audio Mute/Unmute)
+// Discord-style Screen Share Picker (Applications | Entire Screen | Devices + Gear Quality Menu)
 // ---------------------------------------------------------------------------------------------
 
-component ShareSourceCard inherits Rectangle {
+component ShareThumbCard inherits Rectangle {
     in property <string> title;
-    in property <string> subtitle;
-    in property <string> icon;
+    in property <string> icon: "desktop_windows";
+    in property <bool> has-thumb: false;
+    in property <image> thumb;
     in property <bool> selected: false;
-    in property <bool> tall: true;
     callback clicked();
 
-    height: root.tall ? 132px : 54px;
-    border-radius: Metrics.radius-md;
-    background: root.selected ? Palette.surface-active : (ta.has-hover ? Palette.surface-active : Palette.surface);
+    border-radius: 10px;
+    background: #14171F;
     border-width: root.selected ? 2px : 1px;
-    border-color: root.selected ? Palette.accent : Palette.border-subtle;
+    border-color: root.selected ? Palette.accent : (ta.has-hover ? #4A5266 : #2A2F3D);
+    clip: true;
 
-    if root.tall : VerticalLayout {
-        x: 12px; y: 12px; width: parent.width - 24px; height: parent.height - 24px; spacing: 6px;
+    VerticalLayout {
+        width: parent.width;
+        height: parent.height;
+        spacing: 0px;
+
         Rectangle {
-            vertical-stretch: 1; border-radius: Metrics.radius-sm; background: Palette.app-bg;
-            border-width: 1px; border-color: Palette.border-subtle;
-            Icon { name: root.icon; size: 28px; tint: root.selected ? Palette.accent : Palette.text-muted; x: (parent.width - self.width) / 2; y: (parent.height - self.height) / 2; }
+            vertical-stretch: 1;
+            background: #0D0F14;
+            clip: true;
+
+            if root.has-thumb : Image {
+                width: parent.width;
+                height: parent.height;
+                source: root.thumb;
+                image-fit: cover;
+            }
+            if !root.has-thumb : Icon {
+                name: root.icon;
+                size: 28px;
+                tint: root.selected ? Palette.accent : Palette.text-muted;
+                x: (parent.width - self.width) / 2;
+                y: (parent.height - self.height) / 2;
+            }
         }
-        HorizontalLayout {
-            height: 18px; spacing: 6px; cross-axis-alignment: CrossAxisAlignment.center;
-            Text { text: root.title; color: Palette.text-primary; font-size: 12px; font-weight: 600; horizontal-stretch: 1; overflow: elide; }
-            Text { text: root.subtitle; color: Palette.text-secondary; font-size: 11px; }
+
+        Rectangle {
+            height: 28px;
+            background: root.selected ? #232A3C : #181C25;
+
+            HorizontalLayout {
+                x: 8px;
+                width: parent.width - 16px;
+                height: parent.height;
+                spacing: 6px;
+                cross-axis-alignment: CrossAxisAlignment.center;
+
+                Icon {
+                    name: root.icon;
+                    size: 13px;
+                    tint: root.selected ? Palette.accent : Palette.text-secondary;
+                }
+                Text {
+                    text: root.title;
+                    color: Palette.text-primary;
+                    font-size: 11px;
+                    font-weight: 600;
+                    horizontal-stretch: 1;
+                    overflow: elide;
+                    vertical-alignment: center;
+                }
+            }
         }
     }
 
-    if !root.tall : HorizontalLayout {
-        x: 12px; width: parent.width - 24px; height: parent.height; spacing: 10px; cross-axis-alignment: CrossAxisAlignment.center;
-        Icon { name: root.icon; size: 20px; tint: root.selected ? Palette.accent : Palette.text-secondary; }
-        VerticalLayout {
-            horizontal-stretch: 1; height: self.preferred-height; alignment: LayoutAlignment.center; spacing: 1px;
-            Text { text: root.title; color: Palette.text-primary; font-size: 12px; font-weight: 600; overflow: elide; }
-            Text { text: root.subtitle; color: Palette.text-secondary; font-size: 11px; overflow: elide; }
-        }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
     }
-
-    ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
 }
 
 export component ScreenShareDialog inherits Rectangle {
     in property <string> channel-name: "Lounge";
     in property <bool> simulated: false;
+    in property <[ShareSourceItem]> share-windows;
+    in property <[ShareSourceItem]> share-screens;
+    in property <bool> sources-loading: false;
+    in property <[string]> cam-devices;
+    in-out property <int> selected-cam-idx: 0;
     in-out property <string> selected-target: "Display 1";
     in-out property <string> selected-res: "720p";
     in-out property <int> selected-fps: 15;
     in-out property <bool> audio-muted: false;
     in property <length> max-h: 640px;
-    callback close();
-    callback confirm(string, string, int, bool);
 
-    width: 600px;
-    height: min(dlg.preferred-height, root.max-h);
-    border-radius: Metrics.radius-lg;
-    background: Palette.panel-bg;
+    private property <int> active-tab: 0; // 0=Applications, 1=Entire Screen, 2=Devices
+    private property <bool> quality-pop-open: false;
+
+    callback close();
+    callback refresh-sources();
+    callback confirm(string, string, int, bool);
+    callback share-camera(int);
+
+    width: 680px;
+    height: min(560px, root.max-h);
+    border-radius: 12px;
+    background: #171A21;
     border-width: 1px;
-    border-color: Palette.border-subtle;
+    border-color: #2E3442;
     drop-shadow-blur: 28px;
     drop-shadow-color: Palette.shadow;
     drop-shadow-offset-y: 10px;
@@ -835,121 +879,375 @@ export component ScreenShareDialog inherits Rectangle {
 
     TouchArea {}
 
-    ScrollView {
+    VerticalLayout {
         width: parent.width;
         height: parent.height;
-        content-width: self.width;
-        content-height: max(self.height, dlg.preferred-height);
-        horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
-        vertical-scrollbar-policy: ScrollBarPolicy.as-needed;
+        spacing: 0px;
 
-    dlg := VerticalLayout {
-        width: parent.width;
-        height: self.preferred-height;
-        alignment: LayoutAlignment.start;
-        padding: 20px;
-        spacing: 14px;
+        // Top Segmented Tabs: Applications | Entire Screen | Devices
+        Rectangle {
+            height: 58px;
+            background: #171A21;
 
-        HorizontalLayout {
-            height: self.preferred-height; cross-axis-alignment: CrossAxisAlignment.center;
-            VerticalLayout {
-                horizontal-stretch: 1; height: self.preferred-height; alignment: LayoutAlignment.start; spacing: 2px;
-                Text { text: "Share your screen"; color: Palette.text-primary; font-size: 17px; font-weight: 700; }
-                Text { text: "Stream an entire screen or open application to " + root.channel-name + "."; color: Palette.text-secondary; font-size: 12px; }
+            HorizontalLayout {
+                x: 16px;
+                y: 12px;
+                width: parent.width - 32px;
+                height: 36px;
+                spacing: 8px;
+                cross-axis-alignment: CrossAxisAlignment.center;
+
+                Rectangle {
+                    horizontal-stretch: 1;
+                    height: 36px;
+                    border-radius: 10px;
+                    background: #0F1117;
+                    border-width: 1px;
+                    border-color: #262B37;
+
+                    HorizontalLayout {
+                        x: 4px;
+                        y: 4px;
+                        width: parent.width - 8px;
+                        height: parent.height - 8px;
+                        spacing: 4px;
+
+                        for t in [
+                            { idx: 0, label: "Applications", icon: "desktop_windows" },
+                            { idx: 1, label: "Entire Screen", icon: "monitor" },
+                            { idx: 2, label: "Devices", icon: "camera" },
+                        ] : Rectangle {
+                            horizontal-stretch: 1;
+                            border-radius: 7px;
+                            background: root.active-tab == t.idx ? #282D3B : (tba.has-hover ? #1C202B : transparent);
+
+                            HorizontalLayout {
+                                width: parent.width;
+                                height: parent.height;
+                                alignment: LayoutAlignment.center;
+                                spacing: 6px;
+                                cross-axis-alignment: CrossAxisAlignment.center;
+
+                                Icon {
+                                    name: t.icon;
+                                    size: 14px;
+                                    tint: root.active-tab == t.idx ? #FFFFFF : Palette.text-secondary;
+                                }
+                                Text {
+                                    text: t.label;
+                                    color: root.active-tab == t.idx ? #FFFFFF : Palette.text-secondary;
+                                    font-size: 12px;
+                                    font-weight: 600;
+                                    vertical-alignment: center;
+                                }
+                            }
+
+                            tba := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => {
+                                    root.active-tab = t.idx;
+                                    root.quality-pop-open = false;
+                                }
+                            }
+                        }
+                    }
+                }
+
+                IconButton {
+                    box-size: 32px;
+                    icon-size: 16px;
+                    icon: "refresh";
+                    tint: Palette.text-secondary;
+                    clicked => { root.refresh-sources(); }
+                }
+                IconButton {
+                    box-size: 32px;
+                    icon-size: 17px;
+                    icon: "close";
+                    tint: Palette.text-secondary;
+                    clicked => { root.close(); }
+                }
             }
-            IconButton { box-size: 30px; icon-size: 18px; icon: "close"; clicked => { root.close(); } }
         }
 
-        Text { text: "ENTIRE SCREEN"; color: Palette.text-muted; font-size: 11px; font-weight: 700; letter-spacing: 0.4px; }
-        HorizontalLayout {
-            height: 132px;
-            spacing: 12px;
-            ShareSourceCard {
-                horizontal-stretch: 1; title: "Display 1 (Primary)";
-                subtitle: root.selected-res + " · " + root.selected-fps + " fps";
-                icon: "desktop_windows"; tall: true;
-                selected: root.selected-target == "Display 1";
-                clicked => { root.selected-target = "Display 1"; }
-            }
-            ShareSourceCard {
-                horizontal-stretch: 1; title: "Display 2";
-                subtitle: root.selected-res + " · " + root.selected-fps + " fps";
-                icon: "monitor"; tall: true;
-                selected: root.selected-target == "Display 2";
-                clicked => { root.selected-target = "Display 2"; }
+        // Scrollable 2-Column Preview Grid
+        ScrollView {
+            vertical-stretch: 1;
+            content-width: self.width;
+            content-height: max(
+                self.height,
+                root.active-tab == 0
+                    ? max(180px, Math.ceil(root.share-windows.length / 2) * 188px + 20px)
+                    : (root.active-tab == 1
+                        ? max(180px, Math.ceil(max(2, root.share-screens.length) / 2) * 188px + 20px)
+                        : max(180px, Math.ceil(max(1, root.cam-devices.length) / 2) * 152px + 20px))
+            );
+            horizontal-scrollbar-policy: ScrollBarPolicy.always-off;
+            vertical-scrollbar-policy: ScrollBarPolicy.as-needed;
+
+            grid-box := Rectangle {
+                property <length> pad: 16px;
+                property <length> gap: 12px;
+                property <length> avail-w: max(200px, parent.width - self.pad * 2);
+                property <length> tile-w: (self.avail-w - self.gap) / 2;
+                property <length> tile-h: 174px;
+
+                width: parent.width;
+                height: parent.height;
+
+                // Tab 0: Real Open Application Windows
+                if root.active-tab == 0 && root.sources-loading && root.share-windows.length == 0 : Text {
+                    x: 16px;
+                    y: 72px;
+                    width: parent.width - 32px;
+                    text: "Loading open applications…";
+                    color: Palette.text-secondary;
+                    font-size: 13px;
+                    horizontal-alignment: center;
+                }
+                if root.active-tab == 0 && !root.sources-loading && root.share-windows.length == 0 : Text {
+                    x: 16px;
+                    y: 72px;
+                    width: parent.width - 32px;
+                    text: "No capturable application windows found. Click refresh or switch to Entire Screen.";
+                    color: Palette.text-muted;
+                    font-size: 12px;
+                    horizontal-alignment: center;
+                    wrap: word-wrap;
+                }
+                if root.active-tab == 0 : Rectangle {
+                    x: grid-box.pad;
+                    y: 6px;
+                    width: grid-box.avail-w;
+                    height: Math.ceil(root.share-windows.length / 2) * (grid-box.tile-h + grid-box.gap);
+
+                    for w[idx] in root.share-windows : ShareThumbCard {
+                        property <int> r: Math.floor(idx / 2);
+                        property <int> c: idx - self.r * 2;
+                        x: self.c * (grid-box.tile-w + grid-box.gap);
+                        y: self.r * (grid-box.tile-h + grid-box.gap);
+                        width: grid-box.tile-w;
+                        height: grid-box.tile-h;
+                        title: w.title;
+                        icon: "desktop_windows";
+                        has-thumb: w.has-thumb;
+                        thumb: w.thumb;
+                        selected: root.selected-target == w.id;
+                        clicked => { root.selected-target = w.id; }
+                    }
+                }
+
+                // Tab 1: Entire Screen (real monitor thumbnails or fallback Display 1/2 cards)
+                if root.active-tab == 1 && root.share-screens.length > 0 : Rectangle {
+                    x: grid-box.pad;
+                    y: 6px;
+                    width: grid-box.avail-w;
+                    height: Math.ceil(root.share-screens.length / 2) * (grid-box.tile-h + grid-box.gap);
+
+                    for s[idx] in root.share-screens : ShareThumbCard {
+                        property <int> r: Math.floor(idx / 2);
+                        property <int> c: idx - self.r * 2;
+                        x: self.c * (grid-box.tile-w + grid-box.gap);
+                        y: self.r * (grid-box.tile-h + grid-box.gap);
+                        width: grid-box.tile-w;
+                        height: grid-box.tile-h;
+                        title: s.title;
+                        icon: "monitor";
+                        has-thumb: s.has-thumb;
+                        thumb: s.thumb;
+                        selected: root.selected-target == s.id || (idx == 0 && root.selected-target == "Display 1");
+                        clicked => { root.selected-target = s.id; }
+                    }
+                }
+                if root.active-tab == 1 && root.share-screens.length == 0 : Rectangle {
+                    x: grid-box.pad;
+                    y: 6px;
+                    width: grid-box.avail-w;
+                    height: grid-box.tile-h;
+
+                    ShareThumbCard {
+                        x: 0px;
+                        y: 0px;
+                        width: grid-box.tile-w;
+                        height: grid-box.tile-h;
+                        title: "Display 1 (Primary)";
+                        icon: "desktop_windows";
+                        selected: root.selected-target == "Display 1" || root.selected-target == "mon:0";
+                        clicked => { root.selected-target = "Display 1"; }
+                    }
+                    ShareThumbCard {
+                        x: grid-box.tile-w + grid-box.gap;
+                        y: 0px;
+                        width: grid-box.tile-w;
+                        height: grid-box.tile-h;
+                        title: "Display 2";
+                        icon: "monitor";
+                        selected: root.selected-target == "Display 2" || root.selected-target == "mon:1";
+                        clicked => { root.selected-target = "Display 2"; }
+                    }
+                }
+
+                // Tab 2: Camera Devices
+                if root.active-tab == 2 && root.cam-devices.length == 0 : Text {
+                    x: 16px;
+                    y: 72px;
+                    width: parent.width - 32px;
+                    text: "No camera devices detected.";
+                    color: Palette.text-muted;
+                    font-size: 12px;
+                    horizontal-alignment: center;
+                }
+                if root.active-tab == 2 && root.cam-devices.length > 0 : Rectangle {
+                    x: grid-box.pad;
+                    y: 6px;
+                    width: grid-box.avail-w;
+                    height: Math.ceil(root.cam-devices.length / 2) * 148px;
+
+                    for cam[idx] in root.cam-devices : ShareThumbCard {
+                        property <int> r: Math.floor(idx / 2);
+                        property <int> c: idx - self.r * 2;
+                        x: self.c * (grid-box.tile-w + grid-box.gap);
+                        y: self.r * 148px;
+                        width: grid-box.tile-w;
+                        height: 136px;
+                        title: cam;
+                        icon: "camera";
+                        selected: root.selected-cam-idx == idx;
+                        clicked => { root.selected-cam-idx = idx; }
+                    }
+                }
             }
         }
 
-        Text { text: "OPEN APPLICATIONS"; color: Palette.text-muted; font-size: 11px; font-weight: 700; letter-spacing: 0.4px; }
-        HorizontalLayout {
-            height: 54px;
-            spacing: 12px;
-            ShareSourceCard {
-                horizontal-stretch: 1; title: "Active Workspace";
-                subtitle: root.selected-res + " · " + root.selected-fps + " fps";
-                icon: "code"; tall: false;
-                selected: root.selected-target == "Active Workspace";
-                clicked => { root.selected-target = "Active Workspace"; }
+        // Bottom Footer Bar (NO "Gaming" text, NO SD/HD buttons — quality & FPS live inside the gear popover!)
+        Rectangle {
+            height: 58px;
+            background: #12151B;
+
+            Rectangle {
+                x: 0;
+                y: 0;
+                width: parent.width;
+                height: 1px;
+                background: #272D3B;
             }
-            ShareSourceCard {
-                horizontal-stretch: 1; title: "Terminal Window";
-                subtitle: root.selected-res + " · " + root.selected-fps + " fps";
-                icon: "terminal"; tall: false;
-                selected: root.selected-target == "Terminal Window";
-                clicked => { root.selected-target = "Terminal Window"; }
+
+            HorizontalLayout {
+                x: 16px;
+                width: parent.width - 32px;
+                height: parent.height;
+                spacing: 10px;
+                cross-axis-alignment: CrossAxisAlignment.center;
+
+                if root.active-tab != 2 : SecondaryButton {
+                    horizontal-stretch: 0;
+                    label: root.audio-muted ? "Audio muted" : "Share audio";
+                    leading-icon: root.audio-muted ? "volume_off" : "volume_up";
+                    icon-tint: root.audio-muted ? Palette.danger : Palette.success;
+                    active: !root.audio-muted;
+                    clicked => { root.audio-muted = !root.audio-muted; }
+                }
+                if root.active-tab != 2 : Text {
+                    text: root.selected-res + " · " + root.selected-fps + " fps";
+                    color: Palette.text-muted;
+                    font-size: 12px;
+                    font-weight: 600;
+                    vertical-alignment: center;
+                }
+                Rectangle { horizontal-stretch: 1; }
+
+                // Settings gear icon button -> opens quality & FPS popover
+                if root.active-tab != 2 : Rectangle {
+                    width: 36px;
+                    height: 36px;
+                    border-radius: Metrics.radius-sm;
+                    background: root.quality-pop-open ? Palette.surface-active : (gr-ta.has-hover ? Palette.surface-active : Palette.surface);
+                    border-width: 1px;
+                    border-color: root.quality-pop-open ? Palette.accent : Palette.border-subtle;
+                    Icon {
+                        name: "settings";
+                        size: 18px;
+                        tint: root.quality-pop-open ? Palette.accent : Palette.text-primary;
+                        x: 9px;
+                        y: 9px;
+                    }
+                    gr-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.quality-pop-open = !root.quality-pop-open; }
+                    }
+                }
+
+                SecondaryButton {
+                    horizontal-stretch: 0;
+                    label: "Cancel";
+                    clicked => { root.close(); }
+                }
+                PrimaryButton {
+                    horizontal-stretch: 0;
+                    label: root.active-tab == 2 ? "Turn on camera" : "Go Live";
+                    clicked => {
+                        root.quality-pop-open = false;
+                        if (root.active-tab == 2) {
+                            root.share-camera(root.selected-cam-idx);
+                        } else {
+                            root.confirm(root.selected-target, root.selected-res, root.selected-fps, root.audio-muted);
+                        }
+                    }
+                }
             }
         }
+    }
 
-        // Quality (480p / 720p), Frame Rate (15 / 30 fps), Stream Audio (Mute / Unmute)
-        HorizontalLayout {
+    // Stream Quality & FPS Popover (opens when clicking the gear icon)
+    if root.quality-pop-open : Rectangle {
+        x: parent.width - self.width - 16px;
+        y: parent.height - 58px - self.height - 8px;
+        width: 248px;
+        height: qp.preferred-height + 24px;
+        border-radius: Metrics.radius-md;
+        background: #1D212B;
+        border-width: 1px;
+        border-color: #363D4F;
+        drop-shadow-blur: 22px;
+        drop-shadow-color: Palette.shadow;
+        drop-shadow-offset-y: 6px;
+
+        TouchArea {}
+
+        qp := VerticalLayout {
+            x: 12px;
+            y: 12px;
+            width: parent.width - 24px;
             height: self.preferred-height;
-            spacing: 12px;
+            alignment: LayoutAlignment.start;
+            spacing: 10px;
+
+            Text { text: "Stream Quality"; color: Palette.text-primary; font-size: 13px; font-weight: 700; }
+
             VerticalLayout {
-                horizontal-stretch: 1; height: self.preferred-height; alignment: LayoutAlignment.start; spacing: 6px;
-                Text { text: "RESOLUTION"; color: Palette.text-secondary; font-size: 11px; font-weight: 700; }
+                height: self.preferred-height;
+                spacing: 5px;
+                Text { text: "RESOLUTION"; color: Palette.text-muted; font-size: 10px; font-weight: 700; }
                 HorizontalLayout {
-                    height: Metrics.control-h; spacing: 6px;
+                    height: 32px;
+                    spacing: 6px;
                     SecondaryButton { horizontal-stretch: 1; label: "480p"; active: root.selected-res == "480p"; clicked => { root.selected-res = "480p"; } }
                     SecondaryButton { horizontal-stretch: 1; label: "720p"; active: root.selected-res == "720p"; clicked => { root.selected-res = "720p"; } }
                 }
             }
+
             VerticalLayout {
-                horizontal-stretch: 1; height: self.preferred-height; alignment: LayoutAlignment.start; spacing: 6px;
-                Text { text: "FRAME RATE"; color: Palette.text-secondary; font-size: 11px; font-weight: 700; }
+                height: self.preferred-height;
+                spacing: 5px;
+                Text { text: "FRAME RATE"; color: Palette.text-muted; font-size: 10px; font-weight: 700; }
                 HorizontalLayout {
-                    height: Metrics.control-h; spacing: 6px;
+                    height: 32px;
+                    spacing: 6px;
                     SecondaryButton { horizontal-stretch: 1; label: "15 fps"; active: root.selected-fps == 15; clicked => { root.selected-fps = 15; } }
                     SecondaryButton { horizontal-stretch: 1; label: "30 fps"; active: root.selected-fps == 30; clicked => { root.selected-fps = 30; } }
                 }
             }
-            VerticalLayout {
-                horizontal-stretch: 1; height: self.preferred-height; alignment: LayoutAlignment.start; spacing: 6px;
-                Text { text: "STREAM AUDIO"; color: Palette.text-secondary; font-size: 11px; font-weight: 700; }
-                SecondaryButton {
-                    label: root.audio-muted ? "Unmute audio" : "Mute audio";
-                    leading-icon: root.audio-muted ? "volume_off" : "volume_up";
-                    icon-tint: root.audio-muted ? Palette.danger : Palette.success;
-                    active: root.audio-muted;
-                    clicked => { root.audio-muted = !root.audio-muted; }
-                }
-            }
         }
-
-        Text {
-            text: root.simulated
-                ? "Demo simulates stream settings (" + root.selected-res + " · " + root.selected-fps + " fps). Live capture plugs into the native media engine."
-                : "Control-plane sharing flag only until native capture encoding is enabled.";
-            color: Palette.text-muted; font-size: 11px; wrap: word-wrap;
-        }
-
-        HorizontalLayout {
-            height: Metrics.control-h;
-            alignment: LayoutAlignment.end;
-            spacing: 10px;
-            SecondaryButton { label: "Cancel"; clicked => { root.close(); } }
-            PrimaryButton { label: "Share screen"; clicked => { root.confirm(root.selected-target, root.selected-res, root.selected-fps, root.audio-muted); } }
-        }
-    }
     }
 }
 

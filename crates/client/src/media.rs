@@ -26,6 +26,7 @@ pub struct MediaSettings {
     pub share_target: String,
     pub share_res: String,
     pub share_fps: u32,
+    pub share_audio_muted: bool,
     pub mic_device_name: String,
     pub out_device_name: String,
     pub cam_device_idx: usize,
@@ -45,6 +46,7 @@ impl Default for MediaSettings {
             share_target: "Display 1".to_owned(),
             share_res: "720p".to_owned(),
             share_fps: 15,
+            share_audio_muted: false,
             mic_device_name: String::new(),
             out_device_name: String::new(),
             cam_device_idx: 0,
@@ -52,6 +54,100 @@ impl Default for MediaSettings {
             output_volume: 50,
         }
     }
+}
+
+/// Thumbnail preview of a live monitor or open application window for the Share Picker.
+#[derive(Clone, Debug)]
+pub struct ShareSourcePreview {
+    pub id: String,
+    pub title: String,
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+/// Enumerate open application windows and monitors (returns `(windows, monitors)`).
+#[cfg(not(all(windows, feature = "livekit-media")))]
+pub fn enumerate_share_sources() -> (Vec<ShareSourcePreview>, Vec<ShareSourcePreview>) {
+    (Vec::new(), Vec::new())
+}
+
+/// Enumerate open application windows and monitors with real scaled thumbnails via `xcap`.
+#[cfg(all(windows, feature = "livekit-media"))]
+pub fn enumerate_share_sources() -> (Vec<ShareSourcePreview>, Vec<ShareSourcePreview>) {
+    let mut win_items = Vec::new();
+    let mut mon_items = Vec::new();
+
+    if let Ok(monitors) = xcap::Monitor::all() {
+        for (i, m) in monitors.iter().enumerate() {
+            let name = m
+                .name()
+                .ok()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| format!("Display {}", i + 1));
+            let title = if i == 0 {
+                format!("Display 1 — {name}")
+            } else {
+                format!("Display {} — {name}", i + 1)
+            };
+            let (width, height, rgba) = match m.capture_image() {
+                Ok(img) => rgba_to_rgba_scaled(img.as_raw(), img.width(), img.height(), 320, 180),
+                Err(_) => (0, 0, Vec::new()),
+            };
+            mon_items.push(ShareSourcePreview {
+                id: format!("mon:{i}"),
+                title,
+                width,
+                height,
+                rgba,
+            });
+        }
+    }
+
+    if let Ok(windows) = xcap::Window::all() {
+        for w in windows {
+            if w.is_minimized().unwrap_or(false) {
+                continue;
+            }
+            let Ok(title) = w.title() else {
+                continue;
+            };
+            let trimmed = title.trim();
+            if trimmed.is_empty()
+                || matches!(
+                    trimmed,
+                    "Program Manager"
+                        | "Settings"
+                        | "Default IME"
+                        | "MSCTFIME UI"
+                        | "Windows Input Experience"
+                )
+            {
+                continue;
+            }
+            let win_w = w.width().unwrap_or(0);
+            let win_h = w.height().unwrap_or(0);
+            if win_w < 120 || win_h < 80 {
+                continue;
+            }
+            let (width, height, rgba) = match w.capture_image() {
+                Ok(img) => rgba_to_rgba_scaled(img.as_raw(), img.width(), img.height(), 320, 180),
+                Err(_) => (0, 0, Vec::new()),
+            };
+            win_items.push(ShareSourcePreview {
+                id: format!("win:{trimmed}"),
+                title: trimmed.to_owned(),
+                width,
+                height,
+                rgba,
+            });
+            if win_items.len() >= 12 {
+                break;
+            }
+        }
+    }
+
+    (win_items, mon_items)
 }
 
 /// Which video slot a pushed RGBA frame belongs to.
@@ -90,7 +186,7 @@ impl MediaController {
 
     pub fn update_settings(&self, _mutate: impl FnOnce(&mut MediaSettings)) {}
 
-    pub fn set_mic_test(&self, _active: bool, _mic_device_name: String) {}
+    pub fn set_mic_test(&self, _active: bool, _mic_device_name: String, _out_device_name: String) {}
 }
 
 // =============================================================================================
@@ -160,7 +256,7 @@ impl MediaController {
         self.settings_notify.notify_waiters();
     }
 
-    pub fn set_mic_test(&self, active: bool, mic_device_name: String) {
+    pub fn set_mic_test(&self, active: bool, mic_device_name: String, out_device_name: String) {
         use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::Arc;
 
@@ -180,7 +276,14 @@ impl MediaController {
             let _ = std::thread::Builder::new()
                 .name("bvx-mic-test".to_owned())
                 .spawn(move || {
-                    run_mic_test_capture(mic_device_name, flag, settings, on_level, on_status);
+                    run_mic_test_capture(
+                        mic_device_name,
+                        out_device_name,
+                        flag,
+                        settings,
+                        on_level,
+                        on_status,
+                    );
                 });
         }
     }
@@ -305,11 +408,11 @@ impl ActiveRoomSession {
             AudioSourceOptions {
                 echo_cancellation: initial_settings.noise_cancel,
                 noise_suppression: initial_settings.noise_cancel,
-                auto_gain_control: true,
+                auto_gain_control: initial_settings.noise_cancel,
             },
             48_000,
             1,
-            200,
+            100,
         );
         let mic_track = LocalAudioTrack::create_audio_track(
             "microphone",
@@ -321,7 +424,7 @@ impl ActiveRoomSession {
                 LocalTrack::Audio(mic_track),
                 TrackPublishOptions {
                     source: TrackSource::Microphone,
-                    dtx: true,
+                    dtx: false,
                     red: true,
                     ..Default::default()
                 },
@@ -388,6 +491,8 @@ impl ActiveRoomSession {
             let mut cam_stop: Option<Arc<AtomicBool>> = None;
             let mut share_pub_sid: Option<TrackSid> = None;
             let mut share_stop: Option<Arc<AtomicBool>> = None;
+            let mut share_audio_pub_sid: Option<TrackSid> = None;
+            let mut share_audio_stop: Option<Arc<AtomicBool>> = None;
             let mut active_cam_idx: usize = usize::MAX;
             let mut active_share_key: String = String::new();
 
@@ -459,7 +564,13 @@ impl ActiveRoomSession {
                     if let Some(flag) = share_stop.take() {
                         flag.store(true, Ordering::Relaxed);
                     }
+                    if let Some(flag) = share_audio_stop.take() {
+                        flag.store(true, Ordering::Relaxed);
+                    }
                     if let Some(sid) = share_pub_sid.take() {
+                        let _ = media_room.local_participant().unpublish_track(&sid).await;
+                    }
+                    if let Some(sid) = share_audio_pub_sid.take() {
                         let _ = media_room.local_participant().unpublish_track(&sid).await;
                     }
                     if !cur.screen_sharing {
@@ -510,6 +621,77 @@ impl ActiveRoomSession {
                                     );
                                 })
                                 .ok();
+
+                            // Publish system audio loopback track for Discord-style screen-share audio.
+                            let sa_source = NativeAudioSource::new(
+                                AudioSourceOptions {
+                                    echo_cancellation: false,
+                                    noise_suppression: false,
+                                    auto_gain_control: false,
+                                },
+                                48_000,
+                                1,
+                                200,
+                            );
+                            let sa_track = LocalAudioTrack::create_audio_track(
+                                "screenshare-audio",
+                                RtcAudioSource::Native(sa_source.clone()),
+                            );
+                            match media_room
+                                .local_participant()
+                                .publish_track(
+                                    LocalTrack::Audio(sa_track),
+                                    TrackPublishOptions {
+                                        source: TrackSource::ScreenshareAudio,
+                                        dtx: false,
+                                        red: true,
+                                        ..Default::default()
+                                    },
+                                )
+                                .await
+                            {
+                                Ok(sa_pub) => {
+                                    let sa_flag = Arc::new(AtomicBool::new(false));
+                                    share_audio_stop = Some(Arc::clone(&sa_flag));
+                                    share_audio_pub_sid = Some(sa_pub.sid());
+                                    let (sa_tx, mut sa_rx) =
+                                        tokio::sync::mpsc::channel::<Vec<i16>>(64);
+                                    let sa_settings = Arc::clone(&media_settings);
+                                    let sa_status = Arc::clone(&media_cb.on_status);
+                                    let sa_thread_flag = Arc::clone(&sa_flag);
+                                    std::thread::Builder::new()
+                                        .name("bvx-scr-aud".to_owned())
+                                        .spawn(move || {
+                                            run_screen_audio_capture(
+                                                sa_tx,
+                                                sa_thread_flag,
+                                                sa_settings,
+                                                sa_status,
+                                            );
+                                        })
+                                        .ok();
+                                    tokio::spawn(async move {
+                                        while let Some(samples) = sa_rx.recv().await {
+                                            if sa_flag.load(Ordering::Relaxed) {
+                                                break;
+                                            }
+                                            let frame = AudioFrame {
+                                                data: Cow::Borrowed(&samples),
+                                                sample_rate: 48_000,
+                                                num_channels: 1,
+                                                samples_per_channel: samples.len() as u32,
+                                            };
+                                            if let Err(err) = sa_source.capture_frame(&frame).await
+                                            {
+                                                tracing::debug!(error = %err, "screenshare audio capture_frame failed");
+                                            }
+                                        }
+                                    });
+                                }
+                                Err(err) => {
+                                    tracing::warn!(error = %err, "could not publish screenshare audio");
+                                }
+                            }
                         }
                         Err(err) => {
                             (media_cb.on_status)(format!("Could not start screen share: {err}"));
@@ -529,10 +711,16 @@ impl ActiveRoomSession {
             if let Some(flag) = share_stop.take() {
                 flag.store(true, Ordering::Relaxed);
             }
+            if let Some(flag) = share_audio_stop.take() {
+                flag.store(true, Ordering::Relaxed);
+            }
             if let Some(sid) = cam_pub_sid.take() {
                 let _ = media_room.local_participant().unpublish_track(&sid).await;
             }
             if let Some(sid) = share_pub_sid.take() {
+                let _ = media_room.local_participant().unpublish_track(&sid).await;
+            }
+            if let Some(sid) = share_audio_pub_sid.take() {
                 let _ = media_room.local_participant().unpublish_track(&sid).await;
             }
         }));
@@ -659,6 +847,118 @@ impl ActiveRoomSession {
     }
 }
 
+/// 1-pole DC blocker + ~80 Hz high-pass filter to remove fan hum and desk rumble.
+#[cfg(all(windows, feature = "livekit-media"))]
+struct HighPass80 {
+    prev_in: f32,
+    prev_out: f32,
+    coeff: f32,
+}
+
+#[cfg(all(windows, feature = "livekit-media"))]
+impl HighPass80 {
+    fn new(sample_rate: f32) -> Self {
+        let dt = 1.0 / sample_rate.max(8_000.0);
+        let rc = 1.0 / (2.0 * std::f32::consts::PI * 80.0);
+        Self {
+            prev_in: 0.0,
+            prev_out: 0.0,
+            coeff: rc / (rc + dt),
+        }
+    }
+
+    #[inline]
+    fn process(&mut self, x: f32) -> f32 {
+        let y = self.coeff * (self.prev_out + x - self.prev_in);
+        self.prev_in = x;
+        self.prev_out = y;
+        y
+    }
+}
+
+/// Smooth streaming linear resampler with continuity across callback boundaries.
+#[cfg(all(windows, feature = "livekit-media"))]
+struct LinearResampler {
+    step: f32,
+    phase: f32,
+    prev: f32,
+}
+
+#[cfg(all(windows, feature = "livekit-media"))]
+impl LinearResampler {
+    fn new(in_rate: f32, out_rate: f32) -> Self {
+        Self {
+            step: (in_rate / out_rate.max(1.0)).max(0.01),
+            phase: 0.0,
+            prev: 0.0,
+        }
+    }
+
+    fn process(&mut self, input: &[f32], mut emit: impl FnMut(f32)) {
+        if input.is_empty() {
+            return;
+        }
+        while self.phase < input.len() as f32 {
+            let idx = self.phase.floor() as isize;
+            let frac = self.phase - idx as f32;
+            let s0 = if idx <= 0 {
+                self.prev
+            } else {
+                input[(idx - 1) as usize]
+            };
+            let s1 = input[idx.clamp(0, input.len() as isize - 1) as usize];
+            emit(s0 + (s1 - s0) * frac);
+            self.phase += self.step;
+        }
+        self.prev = *input.last().unwrap_or(&self.prev);
+        self.phase -= input.len() as f32;
+        if self.phase < 0.0 {
+            self.phase = 0.0;
+        }
+    }
+}
+
+/// Rolling-peak stereo downmix so mono mics wired to one channel keep full volume (no -6 dB drop).
+#[cfg(all(windows, feature = "livekit-media"))]
+struct SmartDownmix {
+    peak_l: f32,
+    peak_r: f32,
+}
+
+#[cfg(all(windows, feature = "livekit-media"))]
+impl SmartDownmix {
+    fn new() -> Self {
+        Self {
+            peak_l: 0.0,
+            peak_r: 0.0,
+        }
+    }
+
+    #[inline]
+    fn sample_pair(&mut self, l: f32, r: f32) -> f32 {
+        self.peak_l = (self.peak_l * 0.9995).max(l.abs());
+        self.peak_r = (self.peak_r * 0.9995).max(r.abs());
+        if self.peak_r < self.peak_l * 0.05 && self.peak_l > 0.002 {
+            l
+        } else if self.peak_l < self.peak_r * 0.05 && self.peak_r > 0.002 {
+            r
+        } else {
+            (l + r) * 0.5
+        }
+    }
+}
+
+/// Gentle soft-limiter so loud speech never harshly digital-clips.
+#[cfg(all(windows, feature = "livekit-media"))]
+#[inline]
+fn soft_limit(x: f32) -> f32 {
+    if x.abs() <= 0.85 {
+        x
+    } else {
+        x.signum() * (0.85 + 0.15 * ((x.abs() - 0.85) / 0.15).tanh())
+    }
+}
+
 #[cfg(all(windows, feature = "livekit-media"))]
 fn run_mic_capture(
     tx: tokio::sync::mpsc::Sender<Vec<i16>>,
@@ -683,6 +983,7 @@ fn run_mic_capture(
         on_mic_level(0);
         return;
     };
+    let mic_label = device.name().unwrap_or_else(|_| "Default Mic".to_owned());
     let supported = match device.default_input_config() {
         Ok(cfg) => cfg,
         Err(err) => {
@@ -695,26 +996,35 @@ fn run_mic_capture(
     let in_ch = supported.channels() as usize;
     let fmt = supported.sample_format();
     let stream_cfg: cpal::StreamConfig = supported.into();
+    tracing::info!(name = %mic_label, rate = in_rate, channels = in_ch, format = ?fmt, "microphone capture started");
 
-    let mut phase: f32 = 0.0;
     let mut chunk: Vec<i16> = Vec::with_capacity(480);
     let mut level_acc: f64 = 0.0;
     let mut level_count: u32 = 0;
-    let step = in_rate / 48_000.0;
+    let mut hpf = HighPass80::new(in_rate);
+    let mut resampler = LinearResampler::new(in_rate, 48_000.0);
+    let mut downmix = SmartDownmix::new();
     let level_cb = std::sync::Arc::clone(&on_mic_level);
 
-    let mut push_mono = move |mono: &[f32]| {
+    let mut push_mono = move |mono: &mut [f32]| {
         let cur = settings.lock().map(|g| g.clone()).unwrap_or_default();
         let muted = cur.muted || cur.deafened;
         let gain = (cur.input_volume as f32 / 100.0).clamp(0.0, 1.5);
-        while (phase as usize) < mono.len() {
-            let idx = phase as usize;
-            let f_sample = if muted {
+        for s in mono.iter_mut() {
+            *s = if muted {
                 0.0
             } else {
-                (mono[idx] * gain).clamp(-1.0, 1.0)
+                let filtered = if cur.noise_cancel {
+                    hpf.process(*s)
+                } else {
+                    *s
+                };
+                soft_limit(filtered * gain)
             };
-            level_acc += f64::from(f_sample * f_sample);
+        }
+        resampler.process(mono, |f_sample| {
+            let clamped = f_sample.clamp(-1.0, 1.0);
+            level_acc += f64::from(clamped * clamped);
             level_count += 1;
             if level_count >= 2_880 {
                 let rms = (level_acc / f64::from(level_count)).sqrt() as f32;
@@ -727,18 +1037,13 @@ fn run_mic_capture(
                 level_acc = 0.0;
                 level_count = 0;
             }
-            let sample = (f_sample * i16::MAX as f32) as i16;
+            let sample = (clamped * i16::MAX as f32) as i16;
             chunk.push(sample);
             if chunk.len() == 480 {
                 let out = std::mem::replace(&mut chunk, Vec::with_capacity(480));
                 let _ = tx.try_send(out);
             }
-            phase += step;
-        }
-        phase -= mono.len() as f32;
-        if phase < 0.0 {
-            phase = 0.0;
-        }
+        });
     };
 
     let err_status = std::sync::Arc::clone(&on_status);
@@ -751,16 +1056,24 @@ fn run_mic_capture(
         SampleFormat::F32 => device.build_input_stream(
             &stream_cfg,
             move |data: &[f32], _| {
-                let frames = data.len() / in_ch.max(1);
+                let ch = in_ch.max(1);
+                let frames = data.len() / ch;
                 let mut mono = Vec::with_capacity(frames);
                 for f in 0..frames {
-                    let mut sum = 0.0f32;
-                    for c in 0..in_ch.max(1) {
-                        sum += data[f * in_ch.max(1) + c];
-                    }
-                    mono.push(sum / in_ch.max(1) as f32);
+                    let s = if ch == 1 {
+                        data[f]
+                    } else if ch == 2 {
+                        downmix.sample_pair(data[f * 2], data[f * 2 + 1])
+                    } else {
+                        let mut sum = 0.0f32;
+                        for c in 0..ch {
+                            sum += data[f * ch + c];
+                        }
+                        sum / ch as f32
+                    };
+                    mono.push(s);
                 }
-                push_mono(&mono);
+                push_mono(&mut mono);
             },
             err_fn,
             None,
@@ -768,16 +1081,27 @@ fn run_mic_capture(
         SampleFormat::I16 => device.build_input_stream(
             &stream_cfg,
             move |data: &[i16], _| {
-                let frames = data.len() / in_ch.max(1);
+                let ch = in_ch.max(1);
+                let frames = data.len() / ch;
                 let mut mono = Vec::with_capacity(frames);
                 for f in 0..frames {
-                    let mut sum = 0.0f32;
-                    for c in 0..in_ch.max(1) {
-                        sum += data[f * in_ch.max(1) + c] as f32 / i16::MAX as f32;
-                    }
-                    mono.push(sum / in_ch.max(1) as f32);
+                    let s = if ch == 1 {
+                        data[f] as f32 / i16::MAX as f32
+                    } else if ch == 2 {
+                        downmix.sample_pair(
+                            data[f * 2] as f32 / i16::MAX as f32,
+                            data[f * 2 + 1] as f32 / i16::MAX as f32,
+                        )
+                    } else {
+                        let mut sum = 0.0f32;
+                        for c in 0..ch {
+                            sum += data[f * ch + c] as f32 / i16::MAX as f32;
+                        }
+                        sum / ch as f32
+                    };
+                    mono.push(s);
                 }
-                push_mono(&mono);
+                push_mono(&mut mono);
             },
             err_fn,
             None,
@@ -785,16 +1109,27 @@ fn run_mic_capture(
         SampleFormat::U16 => device.build_input_stream(
             &stream_cfg,
             move |data: &[u16], _| {
-                let frames = data.len() / in_ch.max(1);
+                let ch = in_ch.max(1);
+                let frames = data.len() / ch;
                 let mut mono = Vec::with_capacity(frames);
                 for f in 0..frames {
-                    let mut sum = 0.0f32;
-                    for c in 0..in_ch.max(1) {
-                        sum += (data[f * in_ch.max(1) + c] as f32 / 32768.0) - 1.0;
-                    }
-                    mono.push(sum / in_ch.max(1) as f32);
+                    let s = if ch == 1 {
+                        (data[f] as f32 / 32768.0) - 1.0
+                    } else if ch == 2 {
+                        downmix.sample_pair(
+                            (data[f * 2] as f32 / 32768.0) - 1.0,
+                            (data[f * 2 + 1] as f32 / 32768.0) - 1.0,
+                        )
+                    } else {
+                        let mut sum = 0.0f32;
+                        for c in 0..ch {
+                            sum += (data[f * ch + c] as f32 / 32768.0) - 1.0;
+                        }
+                        sum / ch as f32
+                    };
+                    mono.push(s);
                 }
-                push_mono(&mono);
+                push_mono(&mut mono);
             },
             err_fn,
             None,
@@ -822,7 +1157,8 @@ fn run_mic_capture(
 
 #[cfg(all(windows, feature = "livekit-media"))]
 fn run_mic_test_capture(
-    desired: String,
+    desired_mic: String,
+    desired_out: String,
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     settings: std::sync::Arc<std::sync::Mutex<MediaSettings>>,
     on_mic_level: std::sync::Arc<dyn Fn(u8) + Send + Sync>,
@@ -830,16 +1166,18 @@ fn run_mic_test_capture(
 ) {
     use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
     use cpal::SampleFormat;
+    use std::collections::VecDeque;
     use std::sync::atomic::Ordering;
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
     let host = cpal::default_host();
-    let Some(device) = pick_input_device(&host, &desired) else {
+    let Some(in_device) = pick_input_device(&host, &desired_mic) else {
         on_status("No microphone device found.".to_owned());
         on_mic_level(0);
         return;
     };
-    let supported = match device.default_input_config() {
+    let supported_in = match in_device.default_input_config() {
         Ok(cfg) => cfg,
         Err(err) => {
             on_status(format!("Microphone config error: {err}"));
@@ -847,22 +1185,142 @@ fn run_mic_test_capture(
             return;
         }
     };
-    let in_rate = supported.sample_rate().0 as usize;
-    let in_ch = supported.channels() as usize;
-    let fmt = supported.sample_format();
-    let stream_cfg: cpal::StreamConfig = supported.into();
-    let window_samples = (in_rate / 16).max(256) as u32;
+    let in_rate = supported_in.sample_rate().0 as f32;
+    let in_ch = supported_in.channels() as usize;
+    let in_fmt = supported_in.sample_format();
+    let in_cfg: cpal::StreamConfig = supported_in.into();
 
+    // Shared loopback ring buffer so the user hears their own voice through the selected speaker.
+    let ring: Arc<Mutex<VecDeque<f32>>> = Arc::new(Mutex::new(VecDeque::new()));
+    let mut out_rate = 48_000.0f32;
+    let mut out_stream_holder: Option<cpal::Stream> = None;
+
+    if let Some(out_device) = pick_output_device(&host, &desired_out) {
+        match out_device.default_output_config() {
+            Ok(supported_out) => {
+                out_rate = supported_out.sample_rate().0 as f32;
+                let out_ch = supported_out.channels() as usize;
+                let out_fmt = supported_out.sample_format();
+                let out_cfg: cpal::StreamConfig = supported_out.into();
+                let ring_out = Arc::clone(&ring);
+                let settings_out = Arc::clone(&settings);
+                let prebuffer_len = (out_rate as usize / 25).max(512);
+                let mut primed = false;
+                let mut last_out = 0.0f32;
+                let mut next_sample = move || -> f32 {
+                    let gain = settings_out
+                        .lock()
+                        .map(|g| (g.output_volume as f32 / 100.0).clamp(0.0, 1.5))
+                        .unwrap_or(1.0);
+                    let raw = ring_out
+                        .lock()
+                        .ok()
+                        .and_then(|mut q| {
+                            if !primed {
+                                if q.len() >= prebuffer_len {
+                                    primed = true;
+                                } else {
+                                    return None;
+                                }
+                            }
+                            match q.pop_front() {
+                                Some(s) => Some(s),
+                                None => {
+                                    primed = false;
+                                    None
+                                }
+                            }
+                        })
+                        .unwrap_or_else(|| {
+                            last_out *= 0.92;
+                            last_out
+                        });
+                    last_out = raw;
+                    soft_limit(raw * gain)
+                };
+                let err_status_out = Arc::clone(&on_status);
+                let err_fn_out = move |err| {
+                    tracing::warn!(error = %err, "mic test speaker stream error");
+                    err_status_out(format!("Speaker error during mic test: {err}"));
+                };
+                let built = match out_fmt {
+                    SampleFormat::F32 => out_device.build_output_stream(
+                        &out_cfg,
+                        move |data: &mut [f32], _| {
+                            let ch = out_ch.max(1);
+                            for frame in data.chunks_mut(ch) {
+                                let s = next_sample();
+                                for sample in frame.iter_mut() {
+                                    *sample = s;
+                                }
+                            }
+                        },
+                        err_fn_out,
+                        None,
+                    ),
+                    SampleFormat::I16 => out_device.build_output_stream(
+                        &out_cfg,
+                        move |data: &mut [i16], _| {
+                            let ch = out_ch.max(1);
+                            for frame in data.chunks_mut(ch) {
+                                let s = (next_sample() * i16::MAX as f32) as i16;
+                                for sample in frame.iter_mut() {
+                                    *sample = s;
+                                }
+                            }
+                        },
+                        err_fn_out,
+                        None,
+                    ),
+                    _ => Err(cpal::BuildStreamError::StreamConfigNotSupported),
+                };
+                match built {
+                    Ok(s) => {
+                        if let Err(err) = s.play() {
+                            on_status(format!("Could not play mic test audio: {err}"));
+                        } else {
+                            out_stream_holder = Some(s);
+                        }
+                    }
+                    Err(err) => {
+                        on_status(format!("Speaker loopback unavailable: {err}"));
+                    }
+                }
+            }
+            Err(err) => {
+                on_status(format!("Speaker config error during mic test: {err}"));
+            }
+        }
+    } else {
+        on_status("No speaker device found — showing meter only.".to_owned());
+    }
+
+    let window_samples = (in_rate as usize / 16).max(256) as u32;
+    let max_ring_samples = (out_rate as usize / 6).max(2048);
+    let mut hpf = HighPass80::new(in_rate);
+    let mut resampler = LinearResampler::new(in_rate, out_rate);
+    let mut downmix = SmartDownmix::new();
     let mut level_acc: f64 = 0.0;
     let mut level_count: u32 = 0;
-    let level_cb = std::sync::Arc::clone(&on_mic_level);
-    let mut feed = move |mono: &[f32]| {
-        let gain = settings
+    let level_cb = Arc::clone(&on_mic_level);
+    let ring_in = Arc::clone(&ring);
+    let settings_in = Arc::clone(&settings);
+    let has_loopback = out_stream_holder.is_some();
+
+    let mut feed = move |mono: &mut [f32]| {
+        let (gain, nc) = settings_in
             .lock()
-            .map(|g| (g.input_volume as f32 / 100.0).clamp(0.0, 1.5))
-            .unwrap_or(1.0);
-        for &raw in mono {
-            let s = (raw * gain).clamp(-1.0, 1.0);
+            .map(|g| {
+                (
+                    (g.input_volume as f32 / 100.0).clamp(0.0, 1.5),
+                    g.noise_cancel,
+                )
+            })
+            .unwrap_or((1.0, true));
+        for raw in mono.iter_mut() {
+            let filtered = if nc { hpf.process(*raw) } else { *raw };
+            let s = soft_limit(filtered * gain);
+            *raw = s;
             level_acc += f64::from(s * s);
             level_count += 1;
             if level_count >= window_samples {
@@ -873,87 +1331,134 @@ fn run_mic_test_capture(
                 level_count = 0;
             }
         }
+        if has_loopback {
+            if let Ok(mut q) = ring_in.lock() {
+                resampler.process(mono, |s| {
+                    q.push_back(s.clamp(-1.0, 1.0));
+                });
+                // Cap loopback buffer (~165 ms) so delay stays minimal.
+                while q.len() > max_ring_samples {
+                    q.pop_front();
+                }
+            }
+        }
     };
 
-    let err_status = std::sync::Arc::clone(&on_status);
+    let err_status = Arc::clone(&on_status);
     let err_fn = move |err| {
         tracing::warn!(error = %err, "mic test stream error");
         err_status(format!("Mic test error: {err}"));
     };
 
-    let stream = match fmt {
-        SampleFormat::F32 => device.build_input_stream(
-            &stream_cfg,
+    let stream = match in_fmt {
+        SampleFormat::F32 => in_device.build_input_stream(
+            &in_cfg,
             move |data: &[f32], _| {
                 let ch = in_ch.max(1);
                 let frames = data.len() / ch;
                 let mut mono = Vec::with_capacity(frames);
                 for f in 0..frames {
-                    let mut sum = 0.0f32;
-                    for c in 0..ch {
-                        sum += data[f * ch + c];
-                    }
-                    mono.push(sum / ch as f32);
+                    let s = if ch == 1 {
+                        data[f]
+                    } else if ch == 2 {
+                        downmix.sample_pair(data[f * 2], data[f * 2 + 1])
+                    } else {
+                        let mut sum = 0.0f32;
+                        for c in 0..ch {
+                            sum += data[f * ch + c];
+                        }
+                        sum / ch as f32
+                    };
+                    mono.push(s);
                 }
-                feed(&mono);
+                feed(&mut mono);
             },
             err_fn,
             None,
         ),
-        SampleFormat::I16 => device.build_input_stream(
-            &stream_cfg,
+        SampleFormat::I16 => in_device.build_input_stream(
+            &in_cfg,
             move |data: &[i16], _| {
                 let ch = in_ch.max(1);
                 let frames = data.len() / ch;
                 let mut mono = Vec::with_capacity(frames);
                 for f in 0..frames {
-                    let mut sum = 0.0f32;
-                    for c in 0..ch {
-                        sum += data[f * ch + c] as f32 / i16::MAX as f32;
-                    }
-                    mono.push(sum / ch as f32);
+                    let s = if ch == 1 {
+                        data[f] as f32 / i16::MAX as f32
+                    } else if ch == 2 {
+                        downmix.sample_pair(
+                            data[f * 2] as f32 / i16::MAX as f32,
+                            data[f * 2 + 1] as f32 / i16::MAX as f32,
+                        )
+                    } else {
+                        let mut sum = 0.0f32;
+                        for c in 0..ch {
+                            sum += data[f * ch + c] as f32 / i16::MAX as f32;
+                        }
+                        sum / ch as f32
+                    };
+                    mono.push(s);
                 }
-                feed(&mono);
+                feed(&mut mono);
             },
             err_fn,
             None,
         ),
-        SampleFormat::U16 => device.build_input_stream(
-            &stream_cfg,
+        SampleFormat::U16 => in_device.build_input_stream(
+            &in_cfg,
             move |data: &[u16], _| {
                 let ch = in_ch.max(1);
                 let frames = data.len() / ch;
                 let mut mono = Vec::with_capacity(frames);
                 for f in 0..frames {
-                    let mut sum = 0.0f32;
-                    for c in 0..ch {
-                        sum += (data[f * ch + c] as f32 / 32768.0) - 1.0;
-                    }
-                    mono.push(sum / ch as f32);
+                    let s = if ch == 1 {
+                        (data[f] as f32 / 32768.0) - 1.0
+                    } else if ch == 2 {
+                        downmix.sample_pair(
+                            (data[f * 2] as f32 / 32768.0) - 1.0,
+                            (data[f * 2 + 1] as f32 / 32768.0) - 1.0,
+                        )
+                    } else {
+                        let mut sum = 0.0f32;
+                        for c in 0..ch {
+                            sum += (data[f * ch + c] as f32 / 32768.0) - 1.0;
+                        }
+                        sum / ch as f32
+                    };
+                    mono.push(s);
                 }
-                feed(&mono);
+                feed(&mut mono);
             },
             err_fn,
             None,
         ),
         _ => {
+            on_status("Unsupported microphone sample format.".to_owned());
             on_mic_level(0);
             return;
         }
     };
 
-    let Ok(stream) = stream else {
+    let Ok(in_stream) = stream else {
+        on_status("Could not open microphone stream.".to_owned());
         on_mic_level(0);
         return;
     };
-    if stream.play().is_err() {
+    if let Err(err) = in_stream.play() {
+        on_status(format!("Could not start microphone: {err}"));
         on_mic_level(0);
         return;
+    }
+
+    if has_loopback {
+        on_status("Mic test active — speak to hear yourself through your speakers.".to_owned());
     }
 
     while !stop.load(Ordering::Relaxed) {
         std::thread::sleep(Duration::from_millis(80));
     }
+    drop(in_stream);
+    drop(out_stream_holder);
     on_mic_level(0);
 }
 
@@ -993,8 +1498,9 @@ fn run_speaker_output(
     let stream_cfg: cpal::StreamConfig = supported.into();
 
     let mut phase: f32 = 0.0;
-    let mut last_sample: f32 = 0.0;
-    let step = 48_000.0 / out_rate;
+    let mut prev_s: f32 = 0.0;
+    let mut curr_s: f32 = 0.0;
+    let step = (48_000.0 / out_rate.max(1.0)).max(0.01);
 
     let mut next_sample = move || -> f32 {
         let cur = settings.lock().map(|g| g.clone()).unwrap_or_default();
@@ -1003,25 +1509,28 @@ fn run_speaker_output(
         } else {
             (cur.output_volume as f32 / 100.0).clamp(0.0, 1.5)
         };
-        let whole = phase as usize;
-        if whole >= 1 || last_sample == 0.0 {
-            let pops = whole.max(1);
+        while phase >= 1.0 {
+            phase -= 1.0;
+            prev_s = curr_s;
             let mut mixed = 0i32;
+            let mut had_any = false;
             if let Ok(mut map) = mixer.lock() {
-                for _ in 0..pops {
-                    mixed = 0;
-                    for q in map.values_mut() {
-                        if let Some(s) = q.pop_front() {
-                            mixed = mixed.saturating_add(i32::from(s));
-                        }
+                for q in map.values_mut() {
+                    if let Some(s) = q.pop_front() {
+                        mixed = mixed.saturating_add(i32::from(s));
+                        had_any = true;
                     }
                 }
             }
-            last_sample = (mixed.clamp(i16::MIN as i32, i16::MAX as i32) as f32) / i16::MAX as f32;
-            phase = (phase - whole as f32).max(0.0);
+            curr_s = if had_any {
+                (mixed.clamp(i16::MIN as i32, i16::MAX as i32) as f32) / i16::MAX as f32
+            } else {
+                curr_s * 0.92
+            };
         }
+        let interp = prev_s + (curr_s - prev_s) * phase;
         phase += step;
-        (last_sample * gain).clamp(-1.0, 1.0)
+        soft_limit(interp * gain)
     };
 
     let err_status = std::sync::Arc::clone(&on_status);
@@ -1205,7 +1714,13 @@ fn run_screen_capture(
     let monitors = xcap::Monitor::all().unwrap_or_default();
     let windows = xcap::Window::all().unwrap_or_default();
 
-    let chosen_monitor = if target == "Display 2" && monitors.len() > 1 {
+    let chosen_monitor = if let Some(idx_str) = target.strip_prefix("mon:") {
+        idx_str
+            .parse::<usize>()
+            .ok()
+            .and_then(|i| monitors.get(i))
+            .or_else(|| monitors.first())
+    } else if target == "Display 2" && monitors.len() > 1 {
         Some(&monitors[1])
     } else if target.starts_with("Display") {
         monitors.first()
@@ -1214,12 +1729,16 @@ fn run_screen_capture(
     };
 
     let chosen_window = if chosen_monitor.is_none() {
+        let needle = target
+            .strip_prefix("win:")
+            .unwrap_or(target.as_str())
+            .to_lowercase();
         windows
             .iter()
             .find(|w| {
                 !w.is_minimized().unwrap_or(false)
                     && w.title()
-                        .map(|t| !t.is_empty() && t.to_lowercase().contains(&target.to_lowercase()))
+                        .map(|t| !t.is_empty() && t.to_lowercase().contains(&needle))
                         .unwrap_or(false)
             })
             .or_else(|| windows.iter().find(|w| !w.is_minimized().unwrap_or(false)))
@@ -1261,6 +1780,144 @@ fn run_screen_capture(
         if elapsed < interval {
             std::thread::sleep(interval - elapsed);
         }
+    }
+}
+
+/// Captures Windows system playback audio via `cpal` WASAPI loopback (opening an input stream
+/// on the selected render/output endpoint) and emits 48 kHz mono chunks (or silence when muted).
+#[cfg(all(windows, feature = "livekit-media"))]
+fn run_screen_audio_capture(
+    tx: tokio::sync::mpsc::Sender<Vec<i16>>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    settings: std::sync::Arc<std::sync::Mutex<MediaSettings>>,
+    on_status: std::sync::Arc<dyn Fn(String) + Send + Sync>,
+) {
+    use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+    use cpal::SampleFormat;
+    use std::sync::atomic::Ordering;
+    use std::time::Duration;
+
+    let host = cpal::default_host();
+    let desired_out = settings
+        .lock()
+        .map(|g| g.out_device_name.clone())
+        .unwrap_or_default();
+    let Some(out_device) = pick_output_device(&host, &desired_out) else {
+        tracing::warn!("no output device available for screen-share audio loopback");
+        return;
+    };
+    let supported = match out_device.default_output_config() {
+        Ok(cfg) => cfg,
+        Err(err) => {
+            tracing::warn!(error = %err, "could not read output config for screen-share loopback");
+            return;
+        }
+    };
+    let in_rate = supported.sample_rate().0 as f32;
+    let in_ch = supported.channels() as usize;
+    let fmt = supported.sample_format();
+    let stream_cfg: cpal::StreamConfig = supported.into();
+
+    let mut chunk: Vec<i16> = Vec::with_capacity(480);
+    let mut resampler = LinearResampler::new(in_rate, 48_000.0);
+
+    let mut push_mono = move |mono: &[f32]| {
+        let muted = settings
+            .lock()
+            .map(|g| g.share_audio_muted)
+            .unwrap_or(false);
+        resampler.process(mono, |s| {
+            let sample = if muted {
+                0
+            } else {
+                (soft_limit(s).clamp(-1.0, 1.0) * i16::MAX as f32) as i16
+            };
+            chunk.push(sample);
+            if chunk.len() == 480 {
+                let out = std::mem::replace(&mut chunk, Vec::with_capacity(480));
+                let _ = tx.try_send(out);
+            }
+        });
+    };
+
+    let err_status = std::sync::Arc::clone(&on_status);
+    let err_fn = move |err| {
+        tracing::warn!(error = %err, "screen-share audio loopback error");
+        err_status(format!("Screen share audio error: {err}"));
+    };
+
+    let stream = match fmt {
+        SampleFormat::F32 => out_device.build_input_stream(
+            &stream_cfg,
+            move |data: &[f32], _| {
+                let ch = in_ch.max(1);
+                let frames = data.len() / ch;
+                let mut mono = Vec::with_capacity(frames);
+                for f in 0..frames {
+                    let mut sum = 0.0f32;
+                    for c in 0..ch {
+                        sum += data[f * ch + c];
+                    }
+                    mono.push(sum / ch as f32);
+                }
+                push_mono(&mono);
+            },
+            err_fn,
+            None,
+        ),
+        SampleFormat::I16 => out_device.build_input_stream(
+            &stream_cfg,
+            move |data: &[i16], _| {
+                let ch = in_ch.max(1);
+                let frames = data.len() / ch;
+                let mut mono = Vec::with_capacity(frames);
+                for f in 0..frames {
+                    let mut sum = 0.0f32;
+                    for c in 0..ch {
+                        sum += data[f * ch + c] as f32 / i16::MAX as f32;
+                    }
+                    mono.push(sum / ch as f32);
+                }
+                push_mono(&mono);
+            },
+            err_fn,
+            None,
+        ),
+        SampleFormat::U16 => out_device.build_input_stream(
+            &stream_cfg,
+            move |data: &[u16], _| {
+                let ch = in_ch.max(1);
+                let frames = data.len() / ch;
+                let mut mono = Vec::with_capacity(frames);
+                for f in 0..frames {
+                    let mut sum = 0.0f32;
+                    for c in 0..ch {
+                        sum += (data[f * ch + c] as f32 / 32768.0) - 1.0;
+                    }
+                    mono.push(sum / ch as f32);
+                }
+                push_mono(&mono);
+            },
+            err_fn,
+            None,
+        ),
+        _ => {
+            on_status("Screen share audio format not supported on output device.".to_owned());
+            return;
+        }
+    };
+
+    let Ok(stream) = stream else {
+        on_status("Could not open system audio loopback for screen share.".to_owned());
+        return;
+    };
+    if let Err(err) = stream.play() {
+        on_status(format!("Could not start screen share audio: {err}"));
+        return;
+    }
+
+    while !stop.load(Ordering::Relaxed) {
+        std::thread::sleep(Duration::from_millis(100));
     }
 }
 

@@ -21,6 +21,7 @@ import {
     VoiceParticipantItem,
     RoleSummaryItem,
     FriendItem,
+    ShareSourceItem,
 } from "types.slint";
 import {
     Avatar,
@@ -68,6 +69,7 @@ export {
     VoiceParticipantItem,
     RoleSummaryItem,
     FriendItem,
+    ShareSourceItem,
 }
 
 export component AppWindow inherits Window {
@@ -158,6 +160,9 @@ export component AppWindow inherits Window {
     in property <[string]> mic-devices: ["Detecting microphones…"];
     in property <[string]> out-devices: ["Detecting speakers…"];
     in property <[string]> cam-devices: ["Detecting cameras…"];
+    in property <[ShareSourceItem]> share-windows;
+    in property <[ShareSourceItem]> share-screens;
+    in property <bool> share-sources-loading: false;
     in property <[VoiceParticipantItem]> voice-participants;
     in property <[AttachmentItem]> pending-attachments;
     in property <[RoleSummaryItem]> roles;
@@ -230,6 +235,7 @@ export component AppWindow inherits Window {
     callback block-user(string);
     callback unblock-user(string);
     callback refresh-devices();
+    callback refresh-share-sources();
     callback set-presence(string);
     callback join-voice(string);
     callback leave-voice();
@@ -2599,6 +2605,7 @@ export component AppWindow inherits Window {
                                                             root.vc-fullscreen = false;
                                                             root.vc-sidebar-collapsed = false;
                                                         } else {
+                                                            root.refresh-share-sources();
                                                             root.modal = "screen-share";
                                                         }
                                                     }
@@ -2621,7 +2628,10 @@ export component AppWindow inherits Window {
                                                 }
                                                 TouchArea {
                                                     mouse-cursor: pointer;
-                                                    clicked => { root.share-audio-muted = !root.share-audio-muted; }
+                                                    clicked => {
+                                                        root.share-audio-muted = !root.share-audio-muted;
+                                                        root.media-settings-changed();
+                                                    }
                                                 }
                                             }
 
@@ -4862,7 +4872,7 @@ export component AppWindow inherits Window {
                     }
                 }
 
-                // Screen Share Picker Dialog (480p/720p · 15/30 fps · audio mute/unmute)
+                // Discord-style Screen Share Picker (Applications | Entire Screen | Devices + Gear Quality Menu)
                 if root.modal == "screen-share" : Rectangle {
                     width: parent.width;
                     height: parent.height;
@@ -4870,23 +4880,36 @@ export component AppWindow inherits Window {
                     TouchArea { clicked => { root.modal = ""; } }
 
                     ScreenShareDialog {
-                        width: min(600px, parent.width - 32px);
-                        max-h: max(260px, parent.height - 32px);
+                        width: min(680px, parent.width - 32px);
+                        max-h: max(300px, parent.height - 32px);
                         x: (parent.width - self.width) / 2;
                         y: max(16px, (parent.height - self.height) / 2);
                         channel-name: root.voice-channel-name == "" ? "Lounge" : root.voice-channel-name;
                         simulated: root.voice-simulated;
+                        share-windows: root.share-windows;
+                        share-screens: root.share-screens;
+                        sources-loading: root.share-sources-loading;
+                        cam-devices: root.cam-devices;
+                        selected-cam-idx <=> root.cam-device-idx;
                         selected-target <=> root.share-target;
                         selected-res <=> root.share-res;
                         selected-fps <=> root.share-fps;
                         audio-muted <=> root.share-audio-muted;
                         close => { root.modal = ""; }
+                        refresh-sources => { root.refresh-share-sources(); }
                         confirm(target, res, fps, audio-muted) => {
                             root.share-target = target;
                             root.share-res = res;
                             root.share-fps = fps;
                             root.share-audio-muted = audio-muted;
                             root.set-screen-sharing(true);
+                            root.media-settings-changed();
+                            root.modal = "";
+                        }
+                        share-camera(idx) => {
+                            root.cam-device-idx = idx;
+                            root.camera-on = true;
+                            root.camera-on-live = true;
                             root.media-settings-changed();
                             root.modal = "";
                         }
